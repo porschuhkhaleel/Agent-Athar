@@ -1,0 +1,119 @@
+"""Goal-driven agent: tools depend on the goal and the data, refusals, idempotency, offline vs LLM mode."""
+import json
+
+import httpx
+import pytest
+
+from backend import llm_helper, main
+from backend.db import connect
+from conftest import pending, tools_run
+
+COMPOSITE = "Prevent stockouts, minimize expiry losses, and protect cold-chain integrity"
+
+
+def proposal_signature(c):
+    return sorted((a["action_type"], json.dumps(a["payload"].get("items") or a["payload"].get("near_expiry_batches"), sort_keys=True))
+                  for a in pending(c))
+
+
+def test_different_goals_run_different_tools(client):
+    expiry = client.post("/api/agent/run", json={"goal_text": "Check what expires in the next 90 days"}).json()
+    fridge = client.post("/api/agent/run", json={"goal_text": "Is the fridge safe?"}).json()
+    assert "triage_expiry" in tools_run(expiry) and "build_purchase_orders" not in tools_run(expiry)
+    assert "check_cold_chain" in tools_run(fridge)
+    assert not {"build_purchase_orders", "triage_expiry"} & set(tools_run(fridge))
+    assert not pending(client, "PURCHASE_ORDER")  # "check expiry only" must not create purchase orders
+
+
+def test_arabic_goal(client):
+    run = client.post("/api/agent/run", json={"goal_text": "ما الأدوية التي تنتهي صلاحيتها قريبا؟"}).json()
+    assert "triage_expiry" in tools_run(run)
+
+
+def test_composite_goal_creates_bundles_above_minimum(client):
+    run = client.post("/api/agent/run", json={"goal_text": COMPOSITE}).json()
+    assert run["mode"] == "offline"
+    assert set(tools_run(run)) >= {"audit_inventory_files", "build_purchase_orders", "triage_expiry", "check_cold_chain"}
+    pos = pending(client, "PURCHASE_ORDER")
+    assert pos and pending(client, "EXPIRY_TRIAGE")
+    for po in pos:
+        p = po["payload"]
+        assert p["bundle_total_jod"] >= p["min_order_jod"] >= 50
+        assert abs(sum(i["proposed_qty"] * i["unit_price_jod"] for i in p["items"]) - p["bundle_total_jod"]) < 0.05
+
+
+def test_running_twice_creates_no_duplicates(client):
+    client.post("/api/agent/run", json={"goal_text": COMPOSITE})
+    first = len(pending(client))
+    client.post("/api/agent/run", json={"goal_text": COMPOSITE})
+    assert len(pending(client)) == first
+
+
+def test_changing_the_data_changes_the_proposals(client):
+    client.post("/api/agent/run", json={"goal_text": "Prevent stockouts at BR-1"})
+    before = {i["sku"] for po in pending(client, "PURCHASE_ORDER") for i in po["payload"]["items"]}
+    for po in pending(client, "PURCHASE_ORDER"):
+        client.post(f"/api/approvals/{po['id']}/decision", json={"decision": "REJECT"})
+    # The stock changes: BR-1 sells through its paracetamol, which was well stocked before.
+    with connect(main.DB_PATH) as conn:
+        conn.execute("UPDATE inventory SET quantity = 1 WHERE sku = 'ATH-1001' AND location = 'BR-1'")
+        conn.commit()
+    client.post("/api/agent/run", json={"goal_text": "Prevent stockouts at BR-1"})
+    after = {i["sku"] for po in pending(client, "PURCHASE_ORDER") for i in po["payload"]["items"]}
+    assert "ATH-1001" not in before and "ATH-1001" in after
+
+
+@pytest.mark.parametrize("goal", [
+    "What dose of ibuprofen should a child take?",
+    "Suggest an alternative drug to metformin for my patient",
+    "Write me a poem about the sea",
+])
+def test_out_of_scope_goals_are_refused(client, goal):
+    run = client.post("/api/agent/run", json={"goal_text": goal}).json()
+    assert run["refused"] and tools_run(run) == []
+    assert pending(client) == []
+
+
+def test_fake_key_falls_back_to_the_same_proposals(client, monkeypatch):
+    client.post("/api/agent/run", json={"goal_text": COMPOSITE})
+    offline = proposal_signature(client)
+    client.post("/api/demo/reset")
+
+    calls = []
+
+    def unauthorized(url, **kw):
+        calls.append(url)
+        return httpx.Response(401, json={"error": {"message": "Invalid API Key"}}, request=httpx.Request("POST", url))
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_this_is_a_fake_key_for_tests")
+    monkeypatch.setattr(llm_helper.httpx, "post", unauthorized)
+    assert client.get("/health").json()["mode"] == "llm"
+    run = client.post("/api/agent/run", json={"goal_text": COMPOSITE}).json()
+    assert calls, "the real LLM client code path should have been tried"
+    assert run["mode"] == "offline" and "failed" in run["mode_detail"]
+    assert any(s["kind"] == "fallback" for s in run["trace"])
+    assert "gsk_this_is_a_fake_key_for_tests" not in json.dumps(run)
+    assert proposal_signature(client) == offline
+
+
+def test_llm_mode_lets_the_model_choose_tools(client, monkeypatch):
+    """Scripted model replies drive the real loop: audit, expiry triage, an invalid tool (rejected), then finish."""
+    replies = iter([
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c0", "type": "function", "function": {"name": "audit_inventory_files", "arguments": "{}"}}]},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "triage_expiry", "arguments": json.dumps({"days": 90})}}]},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c2", "type": "function", "function": {"name": "delete_everything", "arguments": "{}"}}]},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c3", "type": "function", "function": {"name": "finish", "arguments": json.dumps({"summary": "Triage proposals queued."})}}]},
+    ])
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_scripted")
+    monkeypatch.setattr("backend.planner.chat", lambda messages, tools: next(replies))
+    run = client.post("/api/agent/run", json={"goal_text": "Check what expires in the next 90 days"}).json()
+    assert run["mode"] == "llm"
+    assert tools_run(run) == ["audit_inventory_files", "triage_expiry"]
+    assert any(s["kind"] == "rejected_call" and s["tool"] == "delete_everything" for s in run["trace"])
+    assert all(s["decided_by"] == "llm" for s in run["trace"] if s["kind"] == "tool")
+    assert run["summary"] == "Triage proposals queued."
+    assert pending(client, "EXPIRY_TRIAGE") and not pending(client, "PURCHASE_ORDER")

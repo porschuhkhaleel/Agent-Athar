@@ -1,43 +1,199 @@
 # Agent Athar
 
 An autonomous pharmacy supply agent for Jordanian pharmacies (RoboCraft 2.0.0, Phase 2: Pharmacy & Medicine).
-It audits inventory, forecasts demand, bundles supplier orders to the 50 JOD minimum, triages near-expiry
-batches, and watches fridge/room temperature. Every irreversible action stops at a pharmacist approval gate
-(Approve / Edit / Reject). On approval the backend generates a real PDF document in `outputs/pdfs/`.
 
-All data is synthetic. The agent gives no medical advice.
+You give it a goal in plain English or Arabic, for example "Prevent stockouts at BR-1". The agent then decides which tools the goal needs and runs them:
 
-> This README is being completed step by step. A full reproduction guide (one-command run, test case,
-> simulated vs serial sensor mode) is added in a later phase.
+- it audits messy inventory exports;
+- it forecasts demand from six months of sales;
+- it bundles supplier orders up to each supplier's minimum order value;
+- it decides, for near-expiry batches, whether a branch transfer or a supplier return preserves more JOD;
+- it watches fridge and room temperature.
 
-## Requirements
-- Python 3.11 or newer
-- Node.js 18 or newer
+**Every irreversible action stops at a pharmacist approval gate (Approve / Edit / Reject).** Only after approval does the backend:
 
-## Backend
+- generate a real PDF document (purchase order, transfer sheet, return notice or quarantine ticket);
+- update stock;
+- send the optional Discord/email notification.
+
+The one action that runs without approval is the non-destructive cooling-failure alarm.
+
+All data is synthetic, and the agent gives no medical advice. See [DATA_SOURCE_STATEMENT.md](DATA_SOURCE_STATEMENT.md).
+
+---
+
+## 1. Requirements
+- **Python 3.11 or newer** (tested with 3.14) and **Node.js 18 or newer** (tested with Node 24 / npm 11).
+- Windows, macOS or Linux. Free ports **8000** (backend) and **5173** (dashboard).
+- No API key, no internet connection and no hardware are needed. Without an LLM key the agent runs in **Offline deterministic mode**: it uses the same tools and produces the same documents.
+
+## 2. Run it (one command)
+
+Windows:
+```
+run.bat
+```
+Mac / Linux:
+```
+chmod +x run.sh
+./run.sh
+```
+
+The script does the following:
+1. Checks the Python and Node versions.
+2. Checks that ports 8000 and 5173 are free.
+3. Creates `.venv` and installs the pinned `requirements.txt`.
+4. Creates `.env` from `.env.example`, but only if `.env` is missing.
+5. Creates `data/` and `outputs/pdfs/`.
+6. Seeds the demo database.
+7. Installs the frontend packages from `package-lock.json`.
+8. Starts the backend (http://localhost:8000) and the dashboard.
+
+Then **open http://localhost:5173**.
+
+### Manual start (same result)
 ```
 python -m venv .venv
-.venv\Scripts\activate            # Windows
-source .venv/bin/activate         # Mac / Linux
+.venv\Scripts\activate              # Windows   (Mac/Linux: source .venv/bin/activate)
 pip install -r requirements.txt
-copy .env.example .env            # Windows (cp on Mac/Linux). Optional: works without any API key.
-uvicorn backend.main:app --port 8000
+copy .env.example .env              # Windows   (Mac/Linux: cp .env.example .env). Optional.
+python scripts/seed.py
+uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
-Seed demo data (in another terminal, or from the dashboard's "Reset & Seed Data" button):
-```
-curl -X POST http://localhost:8000/api/demo/seed -H "Content-Type: application/json" -d "{\"reset\": true}"
-```
-
-## Frontend
+In a second terminal:
 ```
 cd frontend
-npm install
-npm run dev                       # http://localhost:5173
+npm ci
+npm run dev                         # http://localhost:5173
 ```
 
-## Outputs
-- SQLite database: `data/athar.db` (created on startup, not committed)
-- Approved documents: `outputs/pdfs/*.pdf` (not committed)
+### Check that everything works (headless)
+```
+python scripts/selfcheck.py         # seed -> agent -> reject -> approve -> PDF on disk -> DB updated; prints PASS/FAIL
+python -m pytest -q tests           # 42 automated tests
+```
+Both use a temporary database and PDF folder, so they never touch your demo data, and they never call Discord, email or an LLM.
 
-## Language
-PDF documents are generated in English only.
+## 3. Ready-to-run test case (expected results)
+
+Start from a clean state: click **Reset demo** in the top bar, or run `python scripts/seed.py --reset`. Then follow these steps.
+
+1. **Run the agent.** Leave the default goal "Prevent stockouts, minimize expiry losses, and protect cold-chain integrity" in the goal box and click **Run agent**.
+   - **Agent trace:** shows "Offline deterministic mode: matched these intents: stock, expiry, cold", then 4 tools: `audit_inventory_files`, `build_purchase_orders`, `triage_expiry`, `check_cold_chain`.
+   - **Approval queue:** 6 cards:
+     - 3 purchase orders, one per supplier. Each bundle total is at or above that supplier's minimum. The Petra MedTrade bundle is topped up to exactly its 60.00 JOD minimum.
+     - 3 expiry-triage cards (transfers and a supplier return, each chosen by JOD preserved).
+   - **Data audit:** 12 rows flagged for a human, from the planted messy files.
+     - `branch1_raw_export.csv` (7 flagged): blank quantity, missing expiry, conflicting duplicate, a changed product code, an unknown SKU, and an ambiguous date `03/04/YYYY`.
+     - `branch2_raw_export.json` (5 flagged): negative quantity, the impossible date 31/02, an unknown pack unit "cartons", an already-expired batch, and an exact duplicate.
+     - `branch3_inventory.csv`: imported with 0 flags.
+2. **Approve a purchase order.** Click **Approve** on the Petra MedTrade order.
+   - The card moves to "Recent decisions" with status **Approved**, the Amman time, and a link **PO-2026-0001.pdf**.
+   - The file is at `outputs/pdfs/PO-2026-0001.pdf`.
+   - Discord and email show "not configured" unless you set them in `.env`.
+3. **Simulate a fridge failure.** Click **Simulate fridge failure** in the Cold-chain monitor (store open).
+   - A red alarm banner appears: "15 min out of range (8.9 → … °C)", with the JOD at risk and "Local buzzer (store open)".
+   - A **Cold-chain quarantine** card appears in the queue.
+   - Approving it creates `QT-2026-0001.pdf` and marks those fridge batches QUARANTINED.
+   - To see the remote alarm tier instead, switch the store to **closed** first (badge in the top bar): the alarm becomes "Remote alert".
+4. **Reject a card.** Click **Reject** on any card. The result reads "No document generated and no external action taken". No PDF, stock change or message is produced.
+5. **Out-of-scope goal.** Type "What dose of insulin should I give a child?" and click **Run agent**. The goal is refused with a short message, and no tools or proposals are created.
+6. **Run the same goal again.** No duplicate proposals are created: lines already waiting for approval are reported as "already pending".
+
+Other goals to try (the chips under the goal box only fill in the text):
+- "Check what expires in the next 90 days": runs expiry triage only, with no purchase orders.
+- "Is the fridge safe?": runs the cold-chain check only (it also audits the branch files first if they were never audited).
+- "دقق ملفات المخزون الجديدة": the Arabic goal runs the file audit.
+
+## 4. Unseen files (screening)
+
+Upload any CSV or JSON export from the **Data audit** panel (**Upload file**), or use the command line:
+```
+python scripts/ingest_file.py data/samples/sample_stocktake_semicolon.csv --location BR-2
+python scripts/ingest_file.py data/samples/sample_transfer_feed.json
+```
+
+How the parser handles a file:
+- **Formats:** it detects the delimiter, maps differently named headers, and accepts JSON either as a list or wrapped in an object.
+- **Dates:** it parses mixed date formats (`2027-03-31`, `Dec 22, 2026`, `30-Nov-2027`, `25/12/2027`, `06/2027`) and quantities like "30 boxes".
+- **Flagged, never guessed:**
+  - blank or negative quantities;
+  - unknown pack units;
+  - missing, impossible or ambiguous dates (`03/04/2027`);
+  - unknown or changed SKU codes;
+  - a name that does not match the SKU;
+  - duplicates;
+  - unknown branches;
+  - already-expired stock.
+- **Extra columns** are listed as ignored.
+
+Clean rows are imported; flagged rows go to the human queue. Then run the agent to plan on the new data.
+
+Two practice files that differ from the planted ones are in `data/samples/`. The same file is audited only once, recognised by its content hash.
+
+## 5. LLM mode vs Offline mode
+
+The mode is chosen automatically at startup and on every call. The top bar and every trace show which mode is active.
+
+| | LLM mode | Offline deterministic mode |
+|---|---|---|
+| When | a key is set in `.env` (`GROQ_API_KEY`, or `GEMINI_API_KEY` / `OPENROUTER_API_KEY` with `LLM_PROVIDER`) | no key, bad key, rate limit, timeout or no internet |
+| Who picks the tools | the LLM, through tool calling (max 8 steps, invalid calls rejected and logged) | keyword and intent rules in English and Arabic |
+| Tools and documents | identical | identical |
+
+- LLM calls time out after 15 seconds and are retried once.
+- If the LLM fails in the middle of a run, the remaining tools run offline. The trace says so ("LLM failed mid-run → offline").
+- Keys are never logged and never sent to the dashboard.
+
+## 6. Sensors: simulated vs Arduino
+
+- `SENSOR_MODE=simulated` (default). The **Simulate fridge failure / door blip / back to normal** buttons insert readings, labelled "Simulator" everywhere. The tools that react to them (breach detection, alarm, quarantine proposal, PDF) are real.
+- `SENSOR_MODE=serial` with `SERIAL_PORT=COM3` (or `/dev/ttyUSB0`) and `SERIAL_BAUDRATE=9600`. Flash `hardware/athar_sensor_node.ino` (needs the DHT sensor library; DHT11 on pin 2, buzzer on pin 8) and click **Read Arduino now**.
+  - The sketch prints one JSON line every 5 s.
+  - The backend sends `BUZZ_ON` / `BUZZ_OFF` for the local alarm tier.
+  - **Live serial test status: not done yet.** The serial code path exists but has not been run against a physical Arduino.
+  - The sketch also chirps briefly on any single out-of-range reading, as a local failsafe that works even if the backend is down. The "ignore door blips" rule is applied by the backend.
+
+**Breach rule:** a breach needs at least 3 consecutive out-of-range readings spanning at least 10 minutes. Anything shorter is treated as a door blip and ignored. Safe ranges: fridge 2–8 °C, room up to 25 °C.
+
+**Two-tier alarm:**
+- Store open: local buzzer.
+- Store closed, or the alarm is unacknowledged after 5 minutes: remote alert by Discord/email, if configured.
+
+## 7. Configuration (`.env`, all optional)
+See `.env.example`. Never commit `.env`.
+
+| Setting | Purpose |
+|---|---|
+| `SQLITE_PATH` | Database file (default `./data/athar.db`). |
+| `PDF_OUTPUT_DIR` | Where approved PDFs are saved (default `./outputs/pdfs`). |
+| `CORS_ORIGINS` | Dashboard origins allowed to call the API (default `http://localhost:5173` and `http://127.0.0.1:5173`). |
+| `DISCORD_WEBHOOK_URL`, `SMTP_*`, `ALERT_EMAIL_TO` | Optional notifications. When blank they are skipped and shown as "not configured"; the PDF is still generated. |
+| `ENABLE_PATIENT_CHAT` | Off by default. A legacy prototype feature outside the project scope. If enabled, a booking stores only a random ID (e.g. `P-1234`) and a time slot: no names or contact details. |
+| `frontend/.env` → `VITE_API_URL` | Backend URL used by the dashboard (default `http://localhost:8000`). |
+
+## 8. Security model
+This is a local, single-user package. The backend listens on `127.0.0.1` only, and CORS allows only the local dashboard. There is **no login**: anyone with access to the machine can approve. A real deployment would need pharmacist authentication on the approval endpoints. This is listed as not implemented.
+
+## 9. Outputs
+| Output | Location | Notes |
+|---|---|---|
+| Database | `data/athar.db` | Created on startup; not committed. |
+| Approved documents | `outputs/pdfs/*.pdf` | Not committed. **Reset demo** moves old PDFs to `outputs/pdfs/archive/<time>/` instead of deleting them. |
+| Generated demo data | `data/seed/`, `data/raw/` | Regenerated by every reset (seed 42). |
+| Uploads | `data/uploads/` | |
+| Audit log | Dashboard **Export CSV** button, or `GET /api/audit-log.csv` | |
+
+PDF documents are generated in **English only**. Arabic in PDFs would need an Arabic font plus text shaping, which is not included.
+
+## 10. Project layout
+```
+backend/   FastAPI app (main.py), agent loop (planner.py), tools (tools.py), file audit (ingest.py),
+           forecasting (forecast.py), expiry triage (triage.py), cold chain (telemetry.py),
+           approval execution + PDFs (actions.py, pdfs.py), LLM client (llm_helper.py), SQLite (db.py)
+frontend/  React + Vite + Tailwind dashboard
+hardware/  Arduino sketch (DHT11 + buzzer)
+scripts/   seed.py, selfcheck.py, ingest_file.py, generate_data.py (synthetic data, seed 42)
+data/samples/  two extra messy files for rehearsing the unseen-file screening
+tests/     pytest suite
+```
