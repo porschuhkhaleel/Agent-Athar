@@ -1,155 +1,109 @@
-import json
+"""LLM access for Agent Athar (Groq, Gemini or OpenRouter through their OpenAI-compatible APIs).
+
+The app works without any key: `llm_status()` then reports offline mode and the
+planner runs deterministically. Keys are read from the environment only, are never
+logged, and never leave the backend.
+"""
+from __future__ import annotations
+
 import os
+import re
+import time
 from typing import Any
+
 import httpx
 
+TIMEOUT_S = 15.0
+MAX_RETRIES = 1
 
-NON_CHAT_PREFIXES = (
-    "whisper",
-    "orpheus",
-    "playai",
-    "distil-whisper",
-    "prompt-guard",
-    "safeguard",
-)
+PROVIDERS = {
+    "groq": {
+        "base_url": "https://api.groq.com/openai/v1",
+        "key_env": "GROQ_API_KEY",
+        "model_env": "GROQ_MODEL",
+        "default_model": "llama-3.3-70b-versatile",
+    },
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key_env": "GEMINI_API_KEY",
+        "model_env": "GEMINI_MODEL",
+        "default_model": "gemini-2.5-flash",
+    },
+    "openrouter": {
+        "base_url": "https://openrouter.ai/api/v1",
+        "key_env": "OPENROUTER_API_KEY",
+        "model_env": "OPENROUTER_MODEL",
+        "default_model": "openrouter/auto",
+    },
+}
 
-
-def _pick_groq_chat_model(api_key: str, preferred: str) -> str:
-    """Return preferred model if configured, or pick an available non-audio/guard model."""
-    try:
-        resp = httpx.get(
-            "https://api.groq.com/openai/v1/models",
-            headers={"Authorization": f"Bearer {api_key}"},
-            timeout=8.0,
-        )
-        resp.raise_for_status()
-        available = [m.get("id", "") for m in resp.json().get("data", []) if m.get("id")]
-        chat_candidates = [
-            m for m in available if not any(p in m.lower() for p in NON_CHAT_PREFIXES)
-        ]
-        if preferred and preferred in available:
-            return preferred
-        for fallback_pref in ("qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "allam-2-7b"):
-            if fallback_pref in chat_candidates:
-                return fallback_pref
-        if chat_candidates:
-            return chat_candidates[0]
-    except Exception:
-        pass
-    return preferred or "qwen/qwen3.8-27b"
+_PLACEHOLDER = re.compile(r"^(your_|changeme|xxx|<)", re.I)
 
 
-def _post_groq_chat(api_key: str, model: str, prompt: str) -> tuple[str, str]:
-    chosen_model = _pick_groq_chat_model(api_key, model)
-    resp = httpx.post(
-        "https://api.groq.com/openai/v1/chat/completions",
-        json={
-            "model": chosen_model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
-        },
-        headers={"Authorization": f"Bearer {api_key}"},
-        timeout=15.0,
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    content = (
-        data.get("choices", [{}])[0]
-        .get("message", {})
-        .get("content", "")
-        .strip()
-    )
-    return content, chosen_model
+class LLMUnavailable(RuntimeError):
+    """Raised when the LLM cannot be used for this call (no key, HTTP error, timeout, bad response)."""
 
 
-def generate_planner_summary(context: dict[str, Any]) -> dict[str, Any]:
-    """
-    Generate a concise operational summary via Groq (default), Gemini, or OpenRouter.
-    Falls back cleanly to a deterministic summary when no key is set or on error.
-    """
-    fallback_text = (
-        f"Trigger '{context.get('trigger_type')}' completed "
-        f"{len(context.get('trace', []))} tool step(s) and created "
-        f"{len(context.get('proposals_created', []))} approval item(s)."
-    )
-
+def _config() -> dict[str, Any] | None:
     provider = (os.getenv("LLM_PROVIDER") or "groq").strip().lower()
-    compact_context = json.dumps(context, default=str)[:3500]
-    prompt = (
-        "You are Agent Athar's pharmacy operations assistant. Summarize this agent run in "
-        "2-3 short sentences with no medical advice or fabricated numbers:\n"
-        f"{compact_context}"
-    )
+    spec = PROVIDERS.get(provider)
+    if not spec:
+        return None
+    key = (os.getenv(spec["key_env"]) or "").strip()
+    if not key or _PLACEHOLDER.match(key):
+        return None
+    model = (os.getenv(spec["model_env"]) or "").strip() or spec["default_model"]
+    return {"provider": provider, "model": model, "base_url": spec["base_url"], "key": key}
 
-    try:
-        if provider == "groq":
-            api_key = (os.getenv("GROQ_API_KEY") or "").strip()
-            model = (os.getenv("GROQ_MODEL") or "qwen/qwen3.8-27b").strip()
-            if not api_key or api_key == "your_groq_api_key_here":
-                return {"summary": fallback_text, "source": "fallback_no_key"}
 
-            text, used_model = _post_groq_chat(api_key, model, prompt)
-            return {
-                "summary": text or fallback_text,
-                "source": f"groq:{used_model}" if text else "fallback_empty",
-            }
+def llm_status() -> dict[str, str]:
+    """What mode the app is configured for. Contains no secret."""
+    cfg = _config()
+    if not cfg:
+        return {"mode": "offline", "label": "Offline deterministic mode", "provider": "", "model": ""}
+    return {
+        "mode": "llm",
+        "label": f"LLM mode ({cfg['provider']}/{cfg['model']})",
+        "provider": cfg["provider"],
+        "model": cfg["model"],
+    }
 
-        if provider == "openrouter":
-            api_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
-            model = (os.getenv("OPENROUTER_MODEL") or "openrouter/free").strip()
-            if not api_key:
-                return {"summary": fallback_text, "source": "fallback_no_key"}
 
+def _scrub(text: str, key: str) -> str:
+    text = text.replace(key, "***") if key else text
+    return re.sub(r"(key=|Bearer\s+)[A-Za-z0-9_\-\.]+", r"\1***", text)[:300]
+
+
+def chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
+         max_tokens: int = 600) -> dict[str, Any]:
+    """One chat-completions call. Returns the assistant message dict. Raises LLMUnavailable."""
+    cfg = _config()
+    if not cfg:
+        raise LLMUnavailable("no API key configured")
+    body: dict[str, Any] = {"model": cfg["model"], "messages": messages, "temperature": 0.1, "max_tokens": max_tokens}
+    if tools:
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+    last_err = "unknown error"
+    for attempt in range(MAX_RETRIES + 1):
+        try:
             resp = httpx.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": prompt}],
-                },
-                headers={"Authorization": f"Bearer {api_key}"},
-                timeout=15.0,
+                f"{cfg['base_url']}/chat/completions",
+                json=body,
+                headers={"Authorization": f"Bearer {cfg['key']}"},
+                timeout=TIMEOUT_S,
             )
-            resp.raise_for_status()
-            text = (
-                resp.json()
-                .get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-                .strip()
-            )
-            return {
-                "summary": text or fallback_text,
-                "source": f"openrouter:{model}" if text else "fallback_empty",
-            }
-
-        api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-        model = (os.getenv("GEMINI_MODEL") or "gemini-2.5-flash").strip()
-        if not api_key or api_key == "your_gemini_api_key_here":
-            return {"summary": fallback_text, "source": "fallback_no_key"}
-
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        resp = httpx.post(
-            url,
-            json={"contents": [{"parts": [{"text": prompt}]}]},
-            timeout=15.0,
-        )
-        resp.raise_for_status()
-        text = (
-            resp.json()
-            .get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-            .strip()
-        )
-        return {
-            "summary": text or fallback_text,
-            "source": f"gemini:{model}" if text else "fallback_empty",
-        }
-
-    except Exception as exc:
-        return {
-            "summary": fallback_text,
-            "source": "fallback_error",
-            "error": str(exc),
-        }
+            if resp.status_code >= 400:
+                last_err = f"HTTP {resp.status_code}: {_scrub(resp.text, cfg['key'])}"
+                if resp.status_code in (400, 401, 403, 404):
+                    break  # bad key / bad request: retrying will not help
+            else:
+                msg = resp.json()["choices"][0]["message"]
+                if not isinstance(msg, dict):
+                    raise ValueError("malformed response")
+                return msg
+        except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+            last_err = f"{type(exc).__name__}: {_scrub(str(exc), cfg['key'])}"
+        if attempt < MAX_RETRIES:
+            time.sleep(1.0)
+    raise LLMUnavailable(last_err)

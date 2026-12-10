@@ -1,1 +1,7 @@
 @import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, "Noto Sans Arabic", sans-serif;
+}
+
+html { -webkit-font-smoothing: antialiased; }

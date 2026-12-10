@@ -1,0 +1,13 @@
+{
+  "exported_at": "2026-12-01T08:00:00",
+  "source": "branch handheld scanner (synthetic sample)",
+  "records": [
+    {"product code": "ATH-1003", "product name": "Amoxicillin 500mg Capsules (20s)", "lot number": "AX-8801", "expiration date": "2027-04-30", "qty on hand": 25, "unit price jod": 3.4, "site": "BR-2", "scanner_id": "S-01"},
+    {"product code": "ATH-1004", "product name": "Co-Amoxiclav 625mg Tablets (14s)", "lot number": "CA-8802", "expiration date": "04/2027", "qty on hand": "1 carton", "unit price jod": 5.8, "site": "BR-2", "scanner_id": "S-01"},
+    {"product code": "ATH-1005", "product name": "Azithromycin 250mg Capsules (6s)", "lot number": "AZ-8803", "expiration date": null, "qty on hand": 14, "unit price jod": 4.9, "site": "BR-2", "scanner_id": "S-02"},
+    {"product code": "", "product name": "Unlabelled box", "lot number": "XX-0000", "expiration date": "2027-01-01", "qty on hand": 5, "unit price jod": 1.0, "site": "BR-2", "scanner_id": "S-02"},
+    {"product code": "ATH-1010", "product name": "Losartan 50mg Tablets (30s)", "lot number": "LO-8805", "expiration date": "1 Feb 2027", "qty on hand": -3, "unit price jod": 3.9, "site": "BR-2", "scanner_id": "S-02"},
+    {"product code": "ATH-1012", "product name": "Vitamin D3 Drops 400IU 15ml", "lot number": "VD-8806", "expiration date": "2027-03-31", "qty on hand": 40, "unit price jod": 6.0, "site": "BR-9", "scanner_id": "S-03"},
+    {"product code": "ATH-1009", "product name": "Ibuprofen 400mg Tablets (20s)", "lot number": "AT-8807", "expiration date": "2027-07-31", "qty on hand": 10, "unit price jod": 4.3, "site": "BR-2", "scanner_id": "S-03"}
+  ]
+}

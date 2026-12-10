@@ -1,104 +1,254 @@
-import { useState } from 'react'
-import { decide } from '../api'
+import { useMemo, useState } from 'react'
+import { apiUrl, decide, fmtTime, jod } from '../api'
+import { Badge, Icon, btn } from './ui'
 
-const AMMAN = { timeZone: 'Asia/Amman', dateStyle: 'medium', timeStyle: 'short' }
+const TYPE = {
+  PURCHASE_ORDER: { label: 'Purchase order', icon: 'cart', tone: 'teal' },
+  EXPIRY_TRIAGE: { label: 'Expiry triage', icon: 'clock', tone: 'amber' },
+  COLD_CHAIN_QUARANTINE: { label: 'Cold-chain quarantine', icon: 'thermo', tone: 'red' },
+}
 
-function formatAmman(iso) {
-  if (!iso) return ''
-  try {
-    return `${new Date(iso).toLocaleString('en-GB', AMMAN)} (Amman)`
-  } catch {
-    return iso
+function returnPolicy(months, credit) {
+  if (months === null || months === undefined) return 'Return policy not on file'
+  if (!months) return 'No returns accepted'
+  return `Returns within ${months} months of expiry${credit ? ` (${credit}% credit)` : ''}`
+}
+
+// Turns an approval row into what the card shows. `lines` are the editable rows.
+function describe(row) {
+  const p = row.payload || {}
+  if (row.action_type === 'PURCHASE_ORDER') {
+    const items = p.items || []
+    return {
+      title: p.supplier ? `Order from ${p.supplier}` : 'Supplier order',
+      value: p.bundle_total_jod, valueLabel: 'Bundle total',
+      facts: [
+        ['Supplier minimum', `${jod(p.min_order_jod)} · ${p.meets_minimum ? 'met' : 'NOT met'}`],
+        ['Return policy', returnPolicy(p.return_window_months, p.return_credit_pct)],
+        ['Lead time', p.lead_time_days ? `${p.lead_time_days} days` : '-'],
+      ],
+      columns: ['Item', 'Site', 'Stock left', 'Order qty', 'Line'],
+      lines: items.map((it) => ({
+        key: `${it.sku}@${it.location}`, qty: it.proposed_qty, qtyField: 'proposed_qty',
+        cells: [<><b className="font-semibold">{it.name}</b> <span className="text-slate-500">{it.sku}</span>{it.reason !== 'reorder' && <span className="ml-1 text-xs text-amber-700">(top-up)</span>}</>,
+          it.location, it.days_of_stock != null ? `${it.on_hand} u · ${it.days_of_stock} d` : `${it.on_hand} u`],
+        unit: it.unit_price_jod,
+      })),
+    }
+  }
+  if (row.action_type === 'EXPIRY_TRIAGE') {
+    const b = p.near_expiry_batches || []
+    const total = b.reduce((s, x) => s + Number(x.quantity || 0) * Number(x.unit_price_jod || 0), 0)
+    return {
+      title: `Near-expiry stock at ${p.source_site || b[0]?.location || '-'}`,
+      value: total, valueLabel: 'Stock value moved',
+      facts: [['Horizon', `${p.horizon_days || 90} days`], ['Rule', 'Transfer vs return chosen by JOD preserved']],
+      columns: ['Item / batch', 'Expiry', 'Action', 'Qty', 'Value'],
+      lines: b.map((x) => ({
+        key: `${x.sku}/${x.batch}/${x.action}`, qty: x.quantity, qtyField: 'quantity',
+        cells: [<><b className="font-semibold">{x.name}</b> <span className="text-slate-500">{x.batch}</span></>,
+          <span>{x.expiry_date} <span className="text-amber-700">({x.days_left} d)</span></span>,
+          x.action === 'TRANSFER'
+            ? <Badge tone="teal" icon="truck">Transfer to {x.to_location}</Badge>
+            : <Badge tone="blue" icon="refresh">Return · {returnPolicy(x.return_window_months)}</Badge>],
+        unit: x.unit_price_jod,
+      })),
+    }
+  }
+  if (row.action_type === 'COLD_CHAIN_QUARANTINE') {
+    const b = p.affected_batches || []
+    return {
+      title: `Quarantine ${p.zone} stock at ${p.location || 'BR-1'}`,
+      value: p.jod_at_risk, valueLabel: 'JOD at risk',
+      facts: [
+        ['Temperature', `${(p.trajectory_c || []).map((t) => Number(t).toFixed(1)).join(' → ')} °C (safe ${p.limit})`],
+        ['Duration', `${p.duration_min ?? '-'} min, ${p.breach_samples ?? '-'} readings`],
+        ['Store', p.store_status],
+      ],
+      columns: ['Item / batch', 'Expiry', 'Include', 'Qty', 'Value'],
+      lines: b.map((x) => ({
+        key: `${x.sku}/${x.batch}`, include: true, qty: x.quantity,
+        cells: [<><b className="font-semibold">{x.name}</b> <span className="text-slate-500">{x.batch}</span></>, x.expiry_date],
+        unit: x.unit_price_jod,
+      })),
+    }
+  }
+  return {
+    title: row.action_type, value: p.value_jod, valueLabel: 'Value', facts: Object.entries(p).slice(0, 4).map(([k, v]) => [k, String(v)]),
+    columns: [], lines: [],
   }
 }
 
-function dispatchLabel(d) {
+function buildEdited(row, edits) {
+  const p = JSON.parse(JSON.stringify(row.payload))
+  if (row.action_type === 'PURCHASE_ORDER') {
+    p.items = p.items.map((it) => ({ ...it, proposed_qty: Number(edits[`${it.sku}@${it.location}`] ?? it.proposed_qty) }))
+      .filter((it) => it.proposed_qty > 0)
+      .map((it) => ({ ...it, line_jod: Number((it.proposed_qty * it.unit_price_jod).toFixed(2)) }))
+    p.bundle_total_jod = Number(p.items.reduce((s, it) => s + it.line_jod, 0).toFixed(2))
+    p.meets_minimum = p.bundle_total_jod >= Number(p.min_order_jod || 50)
+  } else if (row.action_type === 'EXPIRY_TRIAGE') {
+    p.near_expiry_batches = p.near_expiry_batches.map((x) => ({ ...x, quantity: Number(edits[`${x.sku}/${x.batch}/${x.action}`] ?? x.quantity) }))
+      .filter((x) => x.quantity > 0)
+  } else if (row.action_type === 'COLD_CHAIN_QUARANTINE') {
+    p.affected_batches = p.affected_batches.filter((x) => edits[`${x.sku}/${x.batch}`] !== false)
+    p.jod_at_risk = Number(p.affected_batches.reduce((s, x) => s + x.quantity * x.unit_price_jod, 0).toFixed(2))
+  }
+  return p
+}
+
+function dispatchText(d) {
   if (!d) return 'not sent'
   if (d.status === 'SENT') return 'sent'
   if (String(d.status || '').startsWith('SKIPPED')) return 'not configured'
-  return `failed (${d.status})`
+  return 'failed'
 }
 
-export default function ProposalCard({ p, onDone }) {
+export default function ProposalCard({ row, onDone }) {
+  const t = TYPE[row.action_type] || { label: row.action_type, icon: 'file', tone: 'gray' }
+  const d = useMemo(() => describe(row), [row])
+  const pending = row.status === 'PENDING_APPROVAL'
   const [editing, setEditing] = useState(false)
-  const [qty, setQty] = useState(p.proposedQty)
-  const [busy, setBusy] = useState(false)
+  const [edits, setEdits] = useState({})
+  const [busy, setBusy] = useState(null)
   const [err, setErr] = useState(null)
-  const pending = p.status === 'pending'
+  const result = row.result
 
-  async function send(action) {
-    setBusy(true); setErr(null)
+  async function send(decision) {
+    setBusy(decision); setErr(null)
     try {
-      await decide(p.id, action === 'edit' ? { action, qty: Number(qty) } : { action })
+      await decide(row.id, decision, decision === 'EDIT' ? buildEdited(row, edits) : null,
+        decision === 'EDIT' ? 'Edited by pharmacist before approval' : null)
       setEditing(false)
-      onDone()
-    } catch (e) { setErr(e.message) } finally { setBusy(false) }
+      onDone?.()
+    } catch (e) {
+      setErr(e.message)
+    } finally {
+      setBusy(null)
+    }
   }
 
+  const isQuarantine = row.action_type === 'COLD_CHAIN_QUARANTINE'
   return (
-    <article className="rounded-xl border bg-white p-4 shadow-sm">
-      <header className="flex justify-between">
-        <h3 className="font-semibold">{p.item} <span className="text-gray-500">({p.sku})</span></h3>
-        <span className="text-sm">Risk: {p.risk}</span>
-      </header>
-      <dl className="mt-2 grid grid-cols-2 gap-1 text-sm">
-        <dt>Proposed qty</dt><dd>{p.proposedQty}</dd>
-        <dt>Batch expiry</dt><dd>{p.batchExpiry}</dd>
-        <dt>Supplier policy</dt><dd>{p.supplierPolicy}</dd>
-        <dt>Value</dt><dd>{p.valueJod} JOD</dd>
-        <dt>Status</dt><dd className="font-semibold uppercase">{p.status}</dd>
-      </dl>
-      <details className="mt-2 text-sm">
-        <summary className="cursor-pointer">AI reasoning</summary>
-        <p className="mt-1 whitespace-pre-wrap">{p.aiReasoning}</p>
-      </details>
+    <article className={`rounded-2xl border bg-white shadow-sm ${pending ? 'border-slate-200' : 'border-slate-100 opacity-95'}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3 px-5 pt-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={t.tone} icon={t.icon}>{t.label}</Badge>
+            <span className="text-xs text-slate-500">#{row.id} · proposed {fmtTime(row.created_at)}</span>
+          </div>
+          <h3 className="mt-1.5 text-lg font-semibold text-slate-900">{d.title}</h3>
+        </div>
+        <div className="text-right">
+          <div className="text-xs font-medium uppercase tracking-wide text-slate-500">{d.valueLabel}</div>
+          <div className={`text-2xl font-bold tabular-nums ${isQuarantine ? 'text-red-700' : 'text-slate-900'}`}>{jod(d.value)}</div>
+        </div>
+      </div>
 
-      {!pending && (
-        <section className="mt-3 rounded-lg border bg-gray-50 p-3 text-sm" aria-label="Decision result">
-          <p>
-            <strong className="uppercase">{p.status}</strong>
-            {p.decidedAt && <> · {formatAmman(p.decidedAt)}</>}
-          </p>
-          {p.documents.length > 0 ? (
-            <ul className="mt-1 list-disc pl-5">
-              {p.documents.map((d) => (
-                <li key={d.doc_id}>
-                  <a href={d.url} target="_blank" rel="noreferrer" className="font-medium text-blue-700 underline">
-                    {d.doc_id}.pdf
-                  </a>{' '}
-                  ({Number(d.total_jod).toFixed(2)} JOD)
+      <dl className="mt-3 grid gap-x-6 gap-y-1 px-5 text-sm sm:grid-cols-3">
+        {d.facts.map(([k, v]) => (
+          <div key={k}><dt className="text-xs text-slate-500">{k}</dt><dd className="font-medium text-slate-800">{v}</dd></div>
+        ))}
+      </dl>
+
+      {d.lines.length > 0 && (
+        <div className="mt-3 overflow-x-auto px-5">
+          <table className="w-full min-w-[520px] text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
+                {d.columns.map((c, i) => <th key={c} className={`py-2 pr-3 font-semibold ${i >= d.columns.length - 2 ? 'text-right' : ''}`}>{c}</th>)}
+              </tr>
+            </thead>
+            <tbody>
+              {d.lines.map((l) => {
+                const included = edits[l.key] !== false
+                const qty = isQuarantine ? l.qty : Number(edits[l.key] ?? l.qty)
+                return (
+                  <tr key={l.key} className={`border-b border-slate-100 ${isQuarantine && !included ? 'opacity-40' : ''}`}>
+                    {l.cells.map((c, i) => <td key={i} className="py-2 pr-3 align-top">{c}</td>)}
+                    {isQuarantine && (
+                      <td className="py-2 pr-3 align-top">
+                        {editing ? (
+                          <input type="checkbox" checked={included} aria-label={`Include ${l.key}`}
+                            onChange={(e) => setEdits({ ...edits, [l.key]: e.target.checked })} className="h-4 w-4 accent-teal-700" />
+                        ) : 'Yes'}
+                      </td>
+                    )}
+                    <td className="py-2 pr-3 text-right align-top tabular-nums">
+                      {editing && !isQuarantine ? (
+                        <input type="number" min="0" step="1" value={edits[l.key] ?? l.qty} aria-label={`Quantity for ${l.key}`}
+                          onChange={(e) => setEdits({ ...edits, [l.key]: e.target.value })}
+                          className="w-20 rounded-md border border-slate-300 px-2 py-1 text-right" />
+                      ) : qty}
+                    </td>
+                    <td className="py-2 text-right align-top tabular-nums">{(qty * Number(l.unit || 0)).toFixed(2)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      <div className="mx-5 mt-3 rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-700">
+        <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-teal-800">
+          <Icon name="spark" className="h-3.5 w-3.5" /> Why the agent proposed this
+        </div>
+        <p className="leading-relaxed">{row.reasoning}</p>
+      </div>
+
+      {err && <p className="mx-5 mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">{err}</p>}
+
+      {pending ? (
+        <div className="flex flex-wrap gap-2 px-5 py-4">
+          {editing ? (
+            <>
+              <button className={btn.primary} disabled={!!busy} onClick={() => send('EDIT')}>
+                <Icon name="check" /> {busy === 'EDIT' ? 'Saving...' : 'Save changes & approve'}
+              </button>
+              <button className={btn.outline} disabled={!!busy} onClick={() => { setEditing(false); setEdits({}) }}>Cancel</button>
+            </>
+          ) : (
+            <>
+              <button className={btn.primary} disabled={!!busy} onClick={() => send('APPROVE')}>
+                <Icon name="check" /> {busy === 'APPROVE' ? 'Approving...' : 'Approve'}
+              </button>
+              <button className={btn.secondary} disabled={!!busy || d.lines.length === 0} onClick={() => setEditing(true)}>Edit</button>
+              <button className={btn.outline} disabled={!!busy} onClick={() => send('REJECT')}>
+                <Icon name="x" /> {busy === 'REJECT' ? 'Rejecting...' : 'Reject'}
+              </button>
+            </>
+          )}
+        </div>
+      ) : (
+        <div className="mx-5 my-4 rounded-xl border border-slate-200 px-4 py-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            {row.status === 'APPROVED'
+              ? <Badge tone="green" icon="check">Approved{result?.edited ? ' (edited)' : ''}</Badge>
+              : <Badge tone="gray" icon="x">{row.status === 'REJECTED' ? 'Rejected' : row.status}</Badge>}
+            <span className="text-slate-500">{fmtTime(row.decided_at)}</span>
+          </div>
+          {result?.documents?.length ? (
+            <ul className="mt-2 flex flex-wrap gap-2">
+              {result.documents.map((doc) => (
+                <li key={doc.doc_id}>
+                  <a href={apiUrl(doc.url)} target="_blank" rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-teal-50 px-3 py-1.5 font-semibold text-teal-800 ring-1 ring-teal-600/20 hover:bg-teal-100">
+                    <Icon name="file" /> {doc.doc_id}.pdf <span className="font-normal text-teal-700">· {jod(doc.total_jod)}</span>
+                  </a>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="mt-1 text-gray-600">No document generated and no external action taken.</p>
+            <p className="mt-2 text-slate-600">No document generated and no external action taken.</p>
           )}
-          {p.dispatch && (
-            <p className="mt-1 text-gray-600">
-              Discord: {dispatchLabel(p.dispatch.discord)} · Email: {dispatchLabel(p.dispatch.email)}
+          {result?.dispatch && (
+            <p className="mt-2 text-xs text-slate-500">
+              Discord: {dispatchText(result.dispatch.discord)} · Email: {dispatchText(result.dispatch.email)}
+              {result.stock_changes?.length ? ` · ${result.stock_changes.length} stock change(s) recorded` : ''}
             </p>
           )}
-          {p.stockChanges.length > 0 && (
-            <p className="mt-1 text-gray-600">{p.stockChanges.length} stock change(s) recorded.</p>
-          )}
-        </section>
-      )}
-
-      {pending && editing && (
-        <input type="number" min="1" value={qty} onChange={e => setQty(e.target.value)}
-          aria-label="New quantity" className="mt-2 rounded border p-1" />
-      )}
-      {err && <p className="mt-2 text-sm text-red-600">{err}</p>}
-      {pending && (
-        <footer className="mt-3 flex gap-2">
-          <button disabled={busy} onClick={() => send('approve')}
-            className="rounded bg-green-600 px-3 py-1 text-white">Approve</button>
-          {editing
-            ? <button disabled={busy} onClick={() => send('edit')} className="rounded bg-blue-600 px-3 py-1 text-white">Save edit &amp; approve</button>
-            : <button disabled={busy} onClick={() => setEditing(true)} className="rounded border px-3 py-1">Edit</button>}
-          <button disabled={busy} onClick={() => send('reject')}
-            className="rounded bg-red-600 px-3 py-1 text-white">Reject</button>
-        </footer>
+        </div>
       )}
     </article>
   )

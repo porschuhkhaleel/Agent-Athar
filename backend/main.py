@@ -1,65 +1,44 @@
-from datetime import datetime, timezone
+"""Agent Athar API (FastAPI). Run: uvicorn backend.main:app --port 8000"""
+from __future__ import annotations
+
+import csv
+from datetime import datetime, timedelta, timezone
+import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any, Literal
 
-from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import FileResponse, JSONResponse, Response
+from pydantic import BaseModel, Field
 
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-
+from backend import config
 from backend.actions import ActionError, dispatch, execute_approved
 from backend.agents import check_iot, patient_reply, run_audit
-from backend.db import connect, init_db
-from backend.notifier import send_discord_alert, send_email_alert
-from backend.planner import run_planner_loop
-from backend.seed import seed_demo_data
-from backend.telemetry import read_serial_batch
+from backend.db import connect, db_session, get_state, init_db, set_state
+from backend.ingest import ingest_bytes
+from backend.llm_helper import llm_status
+from backend.planner import run_agent
+from backend.seed import ensure_seeded, reset_demo
+from backend.telemetry import read_serial_batch, send_serial_command
+from backend.tools import cold_chain_status
 
-DB_PATH = os.getenv("SQLITE_PATH", "./data/athar.db")
+DB_PATH = config.db_path()
 init_db(DB_PATH)
+ensure_seeded(DB_PATH)
+config.pdf_dir().mkdir(parents=True, exist_ok=True)
 
-
-def _dedupe_pending_approvals(db_path: str) -> None:
-    """Remove identical duplicate PENDING_APPROVAL rows while keeping the newest one."""
-    with sqlite3.connect(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT id, action_type, payload_json
-            FROM approval_queue
-            WHERE status = 'PENDING_APPROVAL'
-            ORDER BY id DESC
-            """
-        ).fetchall()
-        seen: set[tuple[str, str]] = set()
-        to_delete: list[int] = []
-        for row_id, action_type, payload_json in rows:
-            key = (str(action_type), str(payload_json))
-            if key in seen:
-                to_delete.append(int(row_id))
-            else:
-                seen.add(key)
-        if to_delete:
-            placeholders = ",".join("?" for _ in to_delete)
-            conn.execute(f"DELETE FROM approval_queue WHERE id IN ({placeholders})", to_delete)
-            conn.commit()
-
-
-_dedupe_pending_approvals(DB_PATH)
-
-app = FastAPI(title="Agent Athar API", version="0.1.0")
-
+app = FastAPI(title="Agent Athar API", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=config.cors_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -67,292 +46,359 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+@app.exception_handler(Exception)
+async def _unexpected(request: Request, exc: Exception) -> JSONResponse:
+    """Any unexpected error: record it and answer with a readable JSON message instead of a 500 page."""
+    try:
+        with db_session(DB_PATH) as c:
+            c.execute("INSERT INTO audit_log (event_type, details_json, created_at) VALUES ('API_ERROR', ?, ?)",
+                      (json.dumps({"path": request.url.path, "error": f"{type(exc).__name__}: {exc}"}), _now_iso()))
+    except Exception:
+        pass
+    return JSONResponse(status_code=500, content={"detail": f"Internal error ({type(exc).__name__}). It was logged; nothing was half-applied."})
+
+
+# ---------------------------------------------------------------------------
+# Input models (validated: impossible values are rejected with HTTP 422)
+# ---------------------------------------------------------------------------
+
 class AgentRunInput(BaseModel):
-    trigger_type: str = "goal"
-    goal_text: str | None = None
-    branch: str | None = None
-    store_status: str = "open"
-    readings: list[dict[str, Any]] | None = None
+    goal_text: str | None = Field(default=None, max_length=500)
+    trigger_type: Literal["goal"] = "goal"
 
 
 class SimulateSensorInput(BaseModel):
-    zone: str = "fridge"
-    temp_c: float = 10.6
-    humidity_pct: float = 65.0
-    store_status: str = "closed"
-    samples: int = 3
+    zone: Literal["fridge", "room"] = "fridge"
+    scenario: Literal["breach", "door_blip", "normal"] = "breach"
 
 
 class PollSensorInput(BaseModel):
-    zone: str = "fridge"
-    temp_c: float = 10.6
-    humidity_pct: float = 65.0
-    store_status: str = "closed"
-    samples: int = 3
+    samples: int = Field(default=3, ge=1, le=20)
 
 
-class SeedDemoInput(BaseModel):
-    reset: bool = False
+class StoreInput(BaseModel):
+    status: Literal["open", "closed"]
+
+
+class UploadInput(BaseModel):
+    filename: str = Field(min_length=1, max_length=200)
+    content: str = Field(max_length=5_000_000)
+    location: str | None = Field(default=None, max_length=20)
 
 
 class ApprovalDecisionInput(BaseModel):
     decision: Literal["APPROVE", "EDIT", "REJECT", "approve", "edit", "reject"]
     edited_payload: dict[str, Any] | None = None
-    note: str | None = None
+    note: str | None = Field(default=None, max_length=500)
 
 
 class PatientChatInput(BaseModel):
-    message: str
+    message: str = Field(max_length=500)
 
 
 class AdminAuditInput(BaseModel):
-    goal: str = "Check low stock and expiring medicines"
+    goal: str = Field(default="Check low stock and expiring medicines", max_length=500)
 
 
 class IotReadingInput(BaseModel):
-    sku: str = "SKU-101"
-    units: int | None = None
-    temp_c: float | None = None
-    humidity: float | None = None
+    sku: str = Field(default="ATH-1013", max_length=40)
+    units: int | None = Field(default=None, ge=0, le=100000)
+    temp_c: float | None = Field(default=None, ge=-40, le=80)
+    humidity: float | None = Field(default=None, ge=0, le=100)
     branch: str = "BR-1"
-    zone: str = "room"
-    store_status: str = "open"
+    zone: Literal["fridge", "room"] = "room"
+    store_status: Literal["open", "closed"] = "open"
+
+
+# ---------------------------------------------------------------------------
+# Status
+# ---------------------------------------------------------------------------
+
+def _pdf_dir_writable() -> bool:
+    d = config.pdf_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        probe = d / ".write_test"
+        probe.write_text("ok")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
 
 
 @app.get("/health")
-def health_check() -> dict[str, str]:
-    return {"status": "ok"}
+def health_check() -> dict[str, Any]:
+    try:
+        with db_session(DB_PATH) as c:
+            c.execute("SELECT 1 FROM approval_queue LIMIT 1").fetchall()
+            store = get_state(c, "store_status", "open")
+        db_ok = True
+    except sqlite3.Error:
+        db_ok, store = False, "unknown"
+    llm = llm_status()
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "mode": llm["mode"], "mode_label": llm["label"],
+        "sensor_mode": config.sensor_mode(),
+        "sensor_label": "Arduino (serial)" if config.sensor_mode() == "serial" else "Simulator",
+        "db_ok": db_ok, "pdf_dir_writable": _pdf_dir_writable(), "store_status": store,
+        "integrations": {"discord": "configured" if config.discord_configured() else "not configured",
+                         "email": "configured" if config.email_configured() else "not configured"},
+        "patient_chat_enabled": config.patient_chat_enabled(),
+    }
 
+
+@app.post("/api/store")
+def set_store(body: StoreInput) -> dict[str, Any]:
+    with db_session(DB_PATH) as c:
+        set_state(c, "store_status", body.status)
+        c.execute("INSERT INTO audit_log (event_type, details_json, created_at) VALUES ('STORE_STATUS', ?, ?)",
+                  (json.dumps({"status": body.status}), _now_iso()))
+    return {"store_status": body.status}
+
+
+@app.post("/api/demo/reset")
+def demo_reset() -> dict[str, Any]:
+    """Restore the seeded demo state (regenerates synthetic data; old PDFs are archived, not deleted)."""
+    return reset_demo(DB_PATH)
+
+
+@app.post("/api/demo/seed")
+def seed_endpoint() -> dict[str, Any]:
+    """Alias of /api/demo/reset kept for older clients."""
+    return reset_demo(DB_PATH)
+
+
+# ---------------------------------------------------------------------------
+# Agent
+# ---------------------------------------------------------------------------
+
+@app.post("/api/agent/run")
+def run_agent_endpoint(body: AgentRunInput) -> dict[str, Any]:
+    return run_agent(DB_PATH, body.goal_text, "goal")
+
+
+def _run_row(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["trace"] = json.loads(d.pop("trace_json"))
+    d["proposals"] = json.loads(d.pop("proposals_json"))
+    d["refused"] = bool(d["refused"])
+    return d
+
+
+@app.get("/api/agent/runs")
+def list_runs(limit: int = 10) -> list[dict[str, Any]]:
+    with db_session(DB_PATH) as c:
+        rows = c.execute("SELECT * FROM agent_runs ORDER BY id DESC LIMIT ?", (max(1, min(limit, 50)),)).fetchall()
+    return [_run_row(r) for r in rows]
+
+
+# ---------------------------------------------------------------------------
+# Inventory, data audit and uploads
+# ---------------------------------------------------------------------------
 
 @app.get("/api/inventory")
 def get_inventory(branch: str | None = None) -> list[dict[str, Any]]:
-    """Return inventory rows, optionally filtered by branch/location."""
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
+    with db_session(DB_PATH) as c:
         if branch:
-            rows = conn.execute(
-                "SELECT * FROM inventory WHERE location = ? ORDER BY id DESC",
-                (branch,),
-            ).fetchall()
+            rows = c.execute("SELECT * FROM inventory WHERE location = ? ORDER BY sku, expiry_date", (branch,)).fetchall()
         else:
-            rows = conn.execute("SELECT * FROM inventory ORDER BY id DESC").fetchall()
+            rows = c.execute("SELECT * FROM inventory ORDER BY location, sku, expiry_date").fetchall()
     return [dict(r) for r in rows]
 
+
+@app.get("/api/flagged-rows")
+def get_flagged_rows(limit: int = 200) -> list[dict[str, Any]]:
+    with db_session(DB_PATH) as c:
+        rows = c.execute("SELECT * FROM flagged_rows WHERE status = 'OPEN' ORDER BY id DESC LIMIT ?", (max(1, min(limit, 1000)),)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["raw"] = json.loads(d.pop("raw_json"))
+        out.append(d)
+    return out
+
+
+@app.get("/api/ingest/files")
+def get_ingested_files() -> list[dict[str, Any]]:
+    with db_session(DB_PATH) as c:
+        return [dict(r) for r in c.execute("SELECT * FROM ingested_files ORDER BY id DESC").fetchall()]
+
+
+@app.post("/api/ingest/upload")
+def upload_file(body: UploadInput) -> dict[str, Any]:
+    """Audit an uploaded CSV/JSON file right away: clean rows imported, bad rows flagged. Never guesses."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(body.filename).name)[:120] or "upload.csv"
+    if Path(safe).suffix.lower() not in {".csv", ".json", ".txt", ".tsv"}:
+        raise HTTPException(status_code=422, detail="Only .csv, .json, .tsv or .txt files can be audited.")
+    data = body.content.encode("utf-8")
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    (config.UPLOAD_DIR / f"{stamp}_{safe}").write_bytes(data)
+    with db_session(DB_PATH) as c:
+        result = ingest_bytes(c, safe, data, body.location)
+        c.execute("INSERT INTO audit_log (event_type, details_json, created_at) VALUES ('FILE_UPLOADED', ?, ?)",
+                  (json.dumps({k: result.get(k) for k in ("file", "status", "rows_total", "rows_clean", "rows_flagged")}), _now_iso()))
+        result["flagged"] = [dict(r) | {"raw": json.loads(r["raw_json"])} for r in c.execute(
+            "SELECT id, row_number, reasons, raw_json FROM flagged_rows WHERE file_name = ? ORDER BY row_number", (safe,)).fetchall()]
+    for f in result["flagged"]:
+        f.pop("raw_json", None)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Sensors, alarms
+# ---------------------------------------------------------------------------
 
 @app.get("/api/sensors/latest")
-def get_latest_sensors(limit: int = 20) -> list[dict[str, Any]]:
-    """Return most recent temperature and humidity readings."""
-    safe_limit = max(1, min(limit, 200))
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM sensor_readings ORDER BY id DESC LIMIT ?",
-            (safe_limit,),
-        ).fetchall()
+def get_latest_sensors(limit: int = 40) -> list[dict[str, Any]]:
+    with db_session(DB_PATH) as c:
+        rows = c.execute("SELECT * FROM sensor_readings ORDER BY id DESC LIMIT ?",
+                         (max(1, min(limit, 200)),)).fetchall()
     return [dict(r) for r in rows]
 
+
+SCENARIOS = {  # simulated readings, 5 minutes apart, newest last
+    "fridge": {"breach": [7.6, 8.9, 9.8, 10.4, 10.9], "door_blip": [4.3, 9.1, 5.2], "normal": [4.4, 4.2, 4.5]},
+    "room": {"breach": [24.1, 26.0, 27.2, 27.9, 28.4], "door_blip": [22.3, 26.2, 22.8], "normal": [22.1, 22.4, 22.2]},
+}
+
+
+@app.post("/api/sensor/simulate")
+def simulate_sensor(body: SimulateSensorInput) -> dict[str, Any]:
+    """Insert clearly-labelled SIMULATED readings, then let the agent check the cold chain for real."""
+    temps = SCENARIOS[body.zone][body.scenario]
+    now = datetime.now(timezone.utc)
+    with db_session(DB_PATH) as c:
+        store = get_state(c, "store_status", "open")
+        for i, t in enumerate(temps):
+            ts = (now - timedelta(minutes=5 * (len(temps) - 1 - i))).isoformat()
+            c.execute("INSERT INTO sensor_readings (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at, location) "
+                      "VALUES (?, ?, ?, ?, 'simulated', ?, 'BR-1')", (body.zone, t, 50.0, store, ts))
+    out = run_agent(DB_PATH, f"Sensor event: check {body.zone} temperature (cold chain)", "sensor_event")
+    out["simulated_readings"] = temps
+    return out
+
+
+@app.post("/api/sensor/poll")
+def poll_sensor(body: PollSensorInput) -> dict[str, Any]:
+    """SENSOR_MODE=serial: read the Arduino and store real readings, then check the cold chain."""
+    if config.sensor_mode() != "serial":
+        raise HTTPException(status_code=409, detail="SENSOR_MODE is 'simulated'. Set SENSOR_MODE=serial in .env to read the Arduino.")
+    port = (os.getenv("SERIAL_PORT") or "COM3").strip()
+    res = read_serial_batch(port, int(os.getenv("SERIAL_BAUDRATE", "9600")), body.samples)
+    if not res["samples"]:
+        raise HTTPException(status_code=503, detail=f"No readings from Arduino on {port}: {res['error']}")
+    with db_session(DB_PATH) as c:
+        store = get_state(c, "store_status", "open")
+        for s in res["samples"]:
+            t = float(s["temp_c"])
+            if not -40 <= t <= 80:
+                continue  # impossible value: ignore the sample
+            c.execute("INSERT INTO sensor_readings (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at, location) "
+                      "VALUES (?, ?, ?, ?, 'serial', ?, 'BR-1')",
+                      (str(s.get("zone") or "fridge"), t, float(s.get("humidity_pct") or 0), store, _now_iso()))
+    out = run_agent(DB_PATH, "Sensor event: check fridge temperature (cold chain)", "sensor_event")
+    out["serial_samples"] = res["samples"]
+    return out
+
+
+@app.get("/api/cold-chain/status")
+def get_cold_chain_status() -> dict[str, Any]:
+    with db_session(DB_PATH) as c:
+        return cold_chain_status(c)
+
+
+@app.get("/api/alarms")
+def get_alarms(limit: int = 20) -> list[dict[str, Any]]:
+    with db_session(DB_PATH) as c:
+        rows = c.execute("SELECT * FROM alarms ORDER BY id DESC LIMIT ?", (max(1, min(limit, 100)),)).fetchall()
+    return [dict(r) | {"details": json.loads(r["details_json"])} for r in rows]
+
+
+@app.post("/api/alarms/{alarm_id}/ack")
+def ack_alarm(alarm_id: int) -> dict[str, Any]:
+    with db_session(DB_PATH) as c:
+        row = c.execute("SELECT * FROM alarms WHERE id = ?", (alarm_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Alarm not found")
+        if row["status"] != "ACTIVE":
+            raise HTTPException(status_code=409, detail=f"Alarm already {row['status']}")
+        c.execute("UPDATE alarms SET status = 'ACKNOWLEDGED', acked_at = ? WHERE id = ?", (_now_iso(), alarm_id))
+        c.execute("INSERT INTO audit_log (event_type, details_json, created_at) VALUES ('ALARM_ACK', ?, ?)",
+                  (json.dumps({"alarm_id": alarm_id}), _now_iso()))
+    buzzer = None
+    if config.sensor_mode() == "serial":
+        buzzer = send_serial_command((os.getenv("SERIAL_PORT") or "COM3").strip(), int(os.getenv("SERIAL_BAUDRATE", "9600")), "BUZZ_OFF")
+    return {"alarm_id": alarm_id, "status": "ACKNOWLEDGED", "buzzer_off": buzzer}
+
+
+# ---------------------------------------------------------------------------
+# Logs
+# ---------------------------------------------------------------------------
 
 @app.get("/api/audit-log")
 def get_audit_log(limit: int = 50) -> list[dict[str, Any]]:
-    """Return recent audit log events with parsed JSON details."""
-    safe_limit = max(1, min(limit, 200))
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?",
-            (safe_limit,),
-        ).fetchall()
-
+    with db_session(DB_PATH) as c:
+        rows = c.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)).fetchall()
     items = []
     for r in rows:
         item = dict(r)
         try:
             item["details"] = json.loads(item.pop("details_json"))
-        except Exception:
+        except ValueError:
             item["details"] = item.pop("details_json")
         items.append(item)
     return items
 
 
-@app.post("/api/demo/seed")
-def seed_endpoint(body: SeedDemoInput) -> dict[str, Any]:
-    """Populate realistic pharmacy sample rows for local testing and demos."""
-    return seed_demo_data(DB_PATH, reset=body.reset)
+@app.get("/api/audit-log.csv")
+def export_audit_log() -> Response:
+    with db_session(DB_PATH) as c:
+        rows = c.execute("SELECT id, created_at, event_type, details_json FROM audit_log ORDER BY id").fetchall()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "created_at_utc", "event_type", "details"])
+    w.writerows([tuple(r) for r in rows])
+    return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=audit_log.csv"})
 
+
+# ---------------------------------------------------------------------------
+# Legacy endpoints from the earlier prototype (kept; not part of the main demo)
+# ---------------------------------------------------------------------------
 
 @app.post("/api/patient/chat")
 def patient_chat_endpoint(body: PatientChatInput) -> dict[str, Any]:
-    """Patient-facing bilingual stock & consultation booking agent with medical red-line guardrails."""
-    with sqlite3.connect(DB_PATH) as conn:
+    """Patient chat is outside the Phase 1 proposal: disabled unless ENABLE_PATIENT_CHAT=true."""
+    if not config.patient_chat_enabled():
+        raise HTTPException(status_code=404, detail="Patient chat is disabled (outside the project scope). Set ENABLE_PATIENT_CHAT=true to enable.")
+    with db_session(DB_PATH) as conn:
         return patient_reply(conn, body.message)
 
 
 @app.post("/api/admin/audit")
 def admin_audit_endpoint(body: AdminAuditInput) -> dict[str, Any]:
-    """Run Member 2's deterministic inventory & expiry audit and queue proposals for approval."""
-    with sqlite3.connect(DB_PATH) as conn:
+    """Legacy rule-based audit from the earlier prototype. The main agent is /api/agent/run."""
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
         return run_audit(conn, body.goal)
 
 
 @app.post("/api/iot/reading")
 def iot_reading_endpoint(body: IotReadingInput) -> dict[str, Any]:
-    """Ingest a smart-shelf JSON reading (Member 3 Arduino format) and run IoT guardrails."""
-    now = _now_iso()
+    """Smart-shelf reading (legacy prototype format)."""
     reading = body.model_dump()
-    with sqlite3.connect(DB_PATH) as conn:
-        if body.temp_c is not None or body.humidity is not None:
-            conn.execute(
-                """
-                INSERT INTO sensor_readings
-                    (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at)
-                VALUES (?, ?, ?, ?, 'iot_shelf', ?)
-                """,
-                (
-                    body.zone,
-                    float(body.temp_c if body.temp_c is not None else 22.0),
-                    float(body.humidity if body.humidity is not None else 50.0),
-                    body.store_status,
-                    now,
-                ),
-            )
+    with sqlite3.connect(DB_PATH, timeout=10) as conn:
+        if body.temp_c is not None:
+            conn.execute("INSERT INTO sensor_readings (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at, location) "
+                         "VALUES (?, ?, ?, ?, 'iot_shelf', ?, ?)",
+                         (body.zone, body.temp_c, body.humidity if body.humidity is not None else 50.0, body.store_status, _now_iso(), body.branch))
             conn.commit()
         return check_iot(conn, reading)
 
 
-@app.post("/api/agent/run")
-def run_agent(body: AgentRunInput) -> dict[str, Any]:
-    return run_planner_loop(
-        db_path=DB_PATH,
-        trigger_type=body.trigger_type,
-        goal_text=body.goal_text,
-        branch=body.branch,
-        readings=body.readings,
-        store_status=body.store_status,
-    )
-
-
-@app.post("/api/sensor/simulate")
-def simulate_sensor(body: SimulateSensorInput) -> dict[str, Any]:
-    """Simulate sensor readings so judges can test cold-chain alerts without hardware."""
-    now = _now_iso()
-    count = max(1, body.samples)
-    readings = []
-    for idx in range(count):
-        step_temp = round(body.temp_c - (count - 1 - idx) * 0.5, 2)
-        readings.append(
-            {
-                "zone": body.zone,
-                "temp_c": step_temp,
-                "humidity_pct": body.humidity_pct,
-                "store_status": body.store_status,
-                "timestamp": now,
-            }
-        )
-
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.cursor()
-        for r in readings:
-            cur.execute(
-                """
-                INSERT INTO sensor_readings
-                    (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at)
-                VALUES (?, ?, ?, ?, 'simulated', ?)
-                """,
-                (r["zone"], r["temp_c"], r["humidity_pct"], r["store_status"], now),
-            )
-        conn.commit()
-
-    return run_planner_loop(
-        db_path=DB_PATH,
-        trigger_type="sensor_event",
-        goal_text=f"Monitor {body.zone} temperature limits",
-        readings=readings,
-        store_status=body.store_status,
-    )
-
-
-@app.post("/api/sensor/poll")
-def poll_sensor(body: PollSensorInput) -> dict[str, Any]:
-    """Read from serial Arduino when SENSOR_MODE=serial; otherwise use simulated readings."""
-    mode = (os.getenv("SENSOR_MODE") or "simulated").strip().lower()
-    port = (os.getenv("SERIAL_PORT") or "COM3").strip()
-    baudrate = int(os.getenv("SERIAL_BAUDRATE", "9600"))
-    count = max(1, body.samples)
-    now = _now_iso()
-
-    readings: list[dict[str, Any]] = []
-    serial_samples: list[dict[str, Any]] = []
-    source_mode = "simulated"
-    hardware_status = "SIMULATED_MODE"
-
-    if mode == "serial":
-        serial_samples = read_serial_batch(
-            port=port,
-            baudrate=baudrate,
-            count=count,
-            timeout_s=2.0,
-        )
-        if serial_samples:
-            source_mode = "serial"
-            hardware_status = f"SERIAL_CONNECTED_{port}"
-            for item in serial_samples:
-                hum_val = item.get("humidity_pct")
-                if hum_val is None:
-                    hum_val = item.get("humidity", body.humidity_pct)
-                readings.append(
-                    {
-                        "zone": str(item.get("zone") or body.zone),
-                        "temp_c": float(item.get("temp_c", body.temp_c)),
-                        "humidity_pct": float(hum_val),
-                        "store_status": str(item.get("store_status") or body.store_status),
-                        "timestamp": str(item.get("timestamp") or now),
-                    }
-                )
-        else:
-            hardware_status = f"SERIAL_UNAVAILABLE_FALLBACK_SIM_{port}"
-
-    if not readings:
-        for idx in range(count):
-            step_temp = round(body.temp_c - (count - 1 - idx) * 0.5, 2)
-            readings.append(
-                {
-                    "zone": body.zone,
-                    "temp_c": step_temp,
-                    "humidity_pct": body.humidity_pct,
-                    "store_status": body.store_status,
-                    "timestamp": now,
-                }
-            )
-
-    with sqlite3.connect(DB_PATH) as conn:
-        cur = conn.cursor()
-        for r in readings:
-            cur.execute(
-                """
-                INSERT INTO sensor_readings
-                    (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (r["zone"], r["temp_c"], r["humidity_pct"], r["store_status"], source_mode, now),
-            )
-        conn.commit()
-
-        for item in serial_samples:
-            if "sku" in item or "units" in item:
-                check_iot(conn, item)
-
-    planner_out = run_planner_loop(
-        db_path=DB_PATH,
-        trigger_type="sensor_event",
-        goal_text=f"Monitor {body.zone} temperature limits ({mode})",
-        readings=readings,
-        store_status=body.store_status,
-    )
-    planner_out["sensor_mode"] = mode
-    planner_out["source_mode"] = source_mode
-    planner_out["hardware_status"] = hardware_status
-    return planner_out
-
+# ---------------------------------------------------------------------------
+# Approvals and documents
+# ---------------------------------------------------------------------------
 
 def _approval_row_to_dict(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
@@ -364,7 +410,7 @@ def _approval_row_to_dict(r: sqlite3.Row) -> dict[str, Any]:
 
 @app.get("/api/approvals")
 def get_approvals() -> list[dict[str, Any]]:
-    with connect(DB_PATH) as conn:
+    with db_session(DB_PATH) as conn:
         rows = conn.execute("SELECT * FROM approval_queue ORDER BY id DESC").fetchall()
     return [_approval_row_to_dict(r) for r in rows]
 
@@ -442,7 +488,7 @@ def decide_approval(approval_id: int, body: ApprovalDecisionInput) -> dict[str, 
             conn.execute("ROLLBACK")
         for p in created_paths:
             Path(p).unlink(missing_ok=True)
-        with connect(DB_PATH) as c2:
+        with db_session(DB_PATH) as c2:
             _audit(c2, "APPROVAL_EXECUTION_FAILED", {"approval_id": approval_id, "error": f"{type(exc).__name__}: {exc}"})
         raise HTTPException(status_code=500, detail=f"Execution failed ({type(exc).__name__}: {exc}). Proposal #{approval_id} is still pending; nothing was changed.")
     finally:
@@ -451,7 +497,7 @@ def decide_approval(approval_id: int, body: ApprovalDecisionInput) -> dict[str, 
     # External dispatch only after the decision and stock changes are committed.
     sent = dispatch(approval_id, row["action_type"], result["documents"])
     result["dispatch"] = sent
-    with connect(DB_PATH) as c3:
+    with db_session(DB_PATH) as c3:
         c3.execute("UPDATE approval_queue SET result_json = ? WHERE id = ?", (json.dumps(result), approval_id))
         _audit(c3, "APPROVAL_DISPATCHED", {"approval_id": approval_id, **sent})
     return {"approval_id": approval_id, "status": "APPROVED", "external_action_taken": True, **result}
@@ -459,7 +505,7 @@ def decide_approval(approval_id: int, body: ApprovalDecisionInput) -> dict[str, 
 
 @app.get("/api/documents")
 def list_documents(limit: int = 50) -> list[dict[str, Any]]:
-    with connect(DB_PATH) as conn:
+    with db_session(DB_PATH) as conn:
         rows = conn.execute("SELECT * FROM documents ORDER BY id DESC LIMIT ?", (max(1, min(limit, 200)),)).fetchall()
     return [{**dict(r), "url": f"/api/documents/{r['doc_id']}"} for r in rows]
 
@@ -467,7 +513,7 @@ def list_documents(limit: int = 50) -> list[dict[str, Any]]:
 @app.get("/api/documents/{doc_id}")
 def get_document(doc_id: str) -> FileResponse:
     """Serve a generated PDF. The path comes from the documents table, never from the URL."""
-    with connect(DB_PATH) as conn:
+    with db_session(DB_PATH) as conn:
         row = conn.execute("SELECT file_path FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
     if not row or not Path(row["file_path"]).is_file():
         raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")

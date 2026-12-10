@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any
 
+from backend import config
 from backend.notifier import send_discord_alert, send_email_alert
 from backend.pdfs import RED, SOFT_RED, DocSpec, jod, render_document, to_amman
 
@@ -40,7 +41,7 @@ class ActionError(ValueError):
 
 
 def pdf_dir() -> Path:
-    return Path(os.getenv("PDF_OUTPUT_DIR", "./outputs/pdfs"))
+    return config.pdf_dir()
 
 
 def _now_iso() -> str:
@@ -174,6 +175,16 @@ def _triage_lines(conn, action_type: str, payload: dict[str, Any]) -> list[dict[
         b.setdefault("supplier", cur["supplier"])
         b.setdefault("name", cur["name"])
         out.append(b)
+    # A batch may be split (part transfer, part return): the parts together must fit the stock.
+    totals: dict[tuple, int] = {}
+    for b in out:
+        if b["action"] != "HOLD":
+            k = (b["sku"], b["location"], b.get("batch"))
+            totals[k] = totals.get(k, 0) + b["quantity"]
+    for (sku, loc, batch), q in totals.items():
+        cur = _inventory_row(conn, sku, loc, batch)
+        if q > int(cur["quantity"]):
+            raise ActionError(f"Cannot move {q} units of {sku}/{batch} from {loc}: only {cur['quantity']} on hand")
     return out
 
 
@@ -329,7 +340,7 @@ def _execute_expiry_triage(conn, approval_id, lines, reasoning, approved_at) -> 
             grand_total_jod=total,
             details_title="Return terms",
             details=[
-                ("Supplier return window", f"{sup['return_window_months']} months before expiry" if sup["return_window_months"] else "Not on file"),
+                ("Supplier return window", f"{sup['return_window_months']} months (returns accepted once a batch is within this window of expiry)" if sup["return_window_months"] else "None: supplier accepts no returns"),
                 ("Expiry date(s)", ", ".join(sorted({str(b.get('expiry_date')) for b in group}))),
                 ("JOD value", f"{jod(total)} JOD credit requested"),
                 ("Reason", "No site can sell this stock before expiry; supplier return recovers the value"),

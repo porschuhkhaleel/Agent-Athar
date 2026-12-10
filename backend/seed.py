@@ -1,199 +1,105 @@
-from datetime import date, timedelta
+"""Demo reset: regenerate the synthetic data and restore a clean, known database state.
+
+Loads reference data (products, suppliers, 6 months of sales) and a short baseline of
+in-range simulated sensor readings. Inventory is NOT loaded here: the agent's
+`audit_inventory_files` tool reads the raw branch exports in data/raw/, flags bad rows
+and imports the clean ones, exactly as it would with a real pharmacy's files.
+Previously generated PDFs are moved to outputs/pdfs/archive/<timestamp>/ (never deleted).
+"""
+from __future__ import annotations
+
+import csv
+from datetime import date, datetime, timedelta, timezone
+import importlib.util
+import json
+import shutil
 import sqlite3
 from typing import Any
 
+from backend import config
+from backend.db import connect, init_db, set_state
 
-SAMPLE_SUPPLIERS = [
-    ("Hikma Pharma", 50.0, 6, 2),
-    ("Tabuk / Astra Med", 60.0, 3, 3),
-    ("Dar Al Dawa", 45.0, 6, 2),
-]
-
-
-def _build_sample_inventory() -> list[tuple[Any, ...]]:
-    far = (date.today() + timedelta(days=400)).isoformat()
-    in20 = (date.today() + timedelta(days=20)).isoformat()
-    return [
-        # Fridge cold-chain batch (2-8 C)
-        (
-            "INS-100",
-            "Insulin Glargine 100U/mL Pen",
-            "BATCH-F01",
-            "BR-1",
-            6,
-            "2027-04-15",
-            14.5,
-            "Hikma Pharma",
-            "fridge",
-        ),
-        # Low-stock room item -> triggers planner PURCHASE_ORDER
-        (
-            "AMX-500",
-            "Amoxicillin 500mg Capsules (20s)",
-            "BATCH-R12",
-            "BR-1",
-            4,
-            "2028-02-10",
-            4.25,
-            "Dar Al Dawa",
-            "room",
-        ),
-        # Near-expiry item -> triggers planner EXPIRY_TRIAGE
-        (
-            "AUG-625",
-            "Co-Amoxiclav 625mg Tablets (14s)",
-            "BATCH-E04",
-            "BR-1",
-            15,
-            "2027-03-20",
-            5.8,
-            "Hikma Pharma",
-            "room",
-        ),
-        # Member 2 & 3 SKUs: Panadol Extra (out of stock at BR-1, available at BR-2 & WH-MAIN)
-        (
-            "SKU-100",
-            "Panadol Extra",
-            "BATCH-P01",
-            "BR-1",
-            0,
-            far,
-            2.5,
-            "Hikma Pharma",
-            "room",
-        ),
-        (
-            "SKU-100",
-            "Panadol Extra",
-            "BATCH-P02",
-            "BR-2",
-            40,
-            far,
-            2.5,
-            "Hikma Pharma",
-            "room",
-        ),
-        (
-            "SKU-100",
-            "Panadol Extra",
-            "BATCH-P03",
-            "WH-MAIN",
-            300,
-            far,
-            2.5,
-            "Hikma Pharma",
-            "room",
-        ),
-        # Member 3 Arduino Smart Shelf SKU (low stock at BR-1)
-        (
-            "SKU-101",
-            "Vitamin C Effervescent",
-            "BATCH-V01",
-            "BR-1",
-            4,
-            far,
-            3.75,
-            "Dar Al Dawa",
-            "room",
-        ),
-        (
-            "SKU-101",
-            "Vitamin C Effervescent",
-            "BATCH-V02",
-            "WH-MAIN",
-            100,
-            far,
-            3.75,
-            "Dar Al Dawa",
-            "room",
-        ),
-        # Member 2 Expiry Redistribution SKU (in stock at BR-1, expiring soon at BR-2)
-        (
-            "SKU-102",
-            "Vitamin D Drops",
-            "BATCH-D01",
-            "BR-1",
-            50,
-            far,
-            6.0,
-            "Tabuk / Astra Med",
-            "room",
-        ),
-        (
-            "SKU-102",
-            "Vitamin D Drops",
-            "BATCH-D02",
-            "BR-2",
-            30,
-            in20,
-            6.0,
-            "Tabuk / Astra Med",
-            "room",
-        ),
-    ]
+RESET_TABLES = ["inventory", "sales_history", "suppliers", "products", "approval_queue", "documents",
+                "stock_movements", "flagged_rows", "ingested_files", "agent_runs", "alarms", "sensor_readings",
+                "audit_log", "app_state"]
 
 
-SAMPLE_SALES = [
-    ("2026-11", "BR-1", "INS-100", 18, 14.5),
-    ("2026-11", "BR-1", "AMX-500", 32, 4.25),
-    ("2026-11", "BR-1", "AUG-625", 9, 5.8),
-    ("2026-11", "BR-1", "SKU-100", 120, 2.5),
-    ("2026-11", "BR-1", "SKU-101", 60, 3.75),
-    ("2026-11", "BR-1", "SKU-102", 45, 6.0),
-]
+def _load_generator():
+    spec = importlib.util.spec_from_file_location("generate_data", config.BASE_DIR / "scripts" / "generate_data.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
 
 
-def seed_demo_data(db_path: str, reset: bool = False) -> dict[str, Any]:
-    """Populate sample pharmacy data idempotently (or reset first if reset=True)."""
-    with sqlite3.connect(db_path) as conn:
-        cur = conn.cursor()
+def _archive_pdfs() -> str | None:
+    folder = config.pdf_dir()
+    pdfs = list(folder.glob("*.pdf")) if folder.is_dir() else []
+    if not pdfs:
+        return None
+    dest = folder / "archive" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    dest.mkdir(parents=True, exist_ok=True)
+    for p in pdfs:
+        shutil.move(str(p), dest / p.name)
+    return str(dest)
 
-        if reset:
-            cur.execute("DELETE FROM sales_history")
-            cur.execute("DELETE FROM inventory")
-            cur.execute("DELETE FROM suppliers")
-            cur.execute("DELETE FROM approval_queue WHERE status = 'PENDING_APPROVAL'")
 
-        existing_inv = cur.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
-        existing_sup = cur.execute("SELECT COUNT(*) FROM suppliers").fetchone()[0]
-        existing_sales = cur.execute("SELECT COUNT(*) FROM sales_history").fetchone()[0]
+def reset_demo(db_path: str, anchor: date | None = None) -> dict[str, Any]:
+    anchor = anchor or date.today()
+    generated = _load_generator().generate(anchor)
+    archived = _archive_pdfs()
+    init_db(db_path)
+    seed_dir = config.SEED_DIR
+    products = json.loads((seed_dir / "products.json").read_text(encoding="utf-8"))
+    suppliers = json.loads((seed_dir / "suppliers.json").read_text(encoding="utf-8"))
+    with (seed_dir / "sales_history.csv").open(encoding="utf-8") as f:
+        sales = list(csv.DictReader(f))
 
-        if existing_sup == 0:
-            cur.executemany(
-                """
-                INSERT INTO suppliers (name, min_order_jod, return_window_months, lead_time_days)
-                VALUES (?, ?, ?, ?)
-                """,
-                SAMPLE_SUPPLIERS,
-            )
+    conn = connect(db_path)
+    try:
+        with conn:
+            for t in RESET_TABLES:
+                conn.execute(f"DELETE FROM {t}")
+            conn.execute("DELETE FROM sqlite_sequence WHERE name IN (%s)" % ",".join("?" for _ in RESET_TABLES), RESET_TABLES)
+            conn.executemany(
+                "INSERT INTO products (sku, name, supplier, unit_price_jod, storage_zone, old_codes) VALUES (?, ?, ?, ?, ?, ?)",
+                [(p["sku"], p["name"], p["supplier"], p["unit_price_jod"], p["storage_zone"], p["old_codes"]) for p in products])
+            conn.executemany(
+                "INSERT INTO suppliers (name, min_order_jod, return_window_months, lead_time_days, return_credit_pct) VALUES (?, ?, ?, ?, ?)",
+                [(s["name"], s["min_order_jod"], s["return_window_months"], s["lead_time_days"], s["return_credit_pct"]) for s in suppliers])
+            conn.executemany(
+                "INSERT INTO sales_history (period_label, location, sku, quantity_sold, unit_price_jod) VALUES (?, ?, ?, ?, ?)",
+                [(r["period_label"], r["location"], r["sku"], int(r["quantity_sold"]), float(r["unit_price_jod"])) for r in sales])
+            now = datetime.now(timezone.utc)
+            baseline = []
+            for i in range(6):  # last 30 minutes, every 5 minutes, in range
+                ts = (now - timedelta(minutes=5 * (5 - i))).isoformat()
+                baseline.append(("fridge", round(4.2 + 0.1 * (i % 3), 1), 45.0, "open", "simulated", ts, "BR-1"))
+                baseline.append(("room", round(22.0 + 0.2 * (i % 2), 1), 40.0, "open", "simulated", ts, "BR-1"))
+            conn.executemany(
+                "INSERT INTO sensor_readings (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at, location) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)", baseline)
+            set_state(conn, "store_status", "open")
+            conn.execute("INSERT INTO audit_log (event_type, details_json, created_at) VALUES ('DEMO_RESET', ?, ?)",
+                         (json.dumps({"anchor_date": anchor.isoformat(), "generated": generated, "archived_pdfs": archived}),
+                          now.isoformat()))
+        counts = {t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                  for t in ("products", "suppliers", "sales_history", "inventory", "sensor_readings")}
+    finally:
+        conn.close()
+    return {"reset": True, "anchor_date": anchor.isoformat(), "generated": generated, "counts": counts,
+            "archived_pdfs": archived}
 
-        if existing_inv == 0:
-            cur.executemany(
-                """
-                INSERT INTO inventory
-                    (sku, name, batch, location, quantity, expiry_date, unit_price_jod, supplier, storage_zone)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                _build_sample_inventory(),
-            )
 
-        if existing_sales == 0:
-            cur.executemany(
-                """
-                INSERT INTO sales_history (period_label, location, sku, quantity_sold, unit_price_jod)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                SAMPLE_SALES,
-            )
+def seed_demo_data(db_path: str, reset: bool = True) -> dict[str, Any]:
+    """Backwards-compatible name used by older callers: always a full reset."""
+    return reset_demo(db_path)
 
-        conn.commit()
 
-        return {
-            "seeded": True,
-            "reset": reset,
-            "counts": {
-                "suppliers": cur.execute("SELECT COUNT(*) FROM suppliers").fetchone()[0],
-                "inventory": cur.execute("SELECT COUNT(*) FROM inventory").fetchone()[0],
-                "sales_history": cur.execute("SELECT COUNT(*) FROM sales_history").fetchone()[0],
-            },
-        }
+def ensure_seeded(db_path: str) -> bool:
+    """Seed on first start (empty database). Returns True if it seeded."""
+    init_db(db_path)
+    with sqlite3.connect(db_path, timeout=10) as c:
+        empty = c.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 0
+    if empty:
+        reset_demo(db_path)
+    return empty

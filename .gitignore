@@ -26,3 +26,8 @@ frontend/dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Generated at runtime by the seed script / uploads (data/samples/ is committed)
+data/raw/
+data/seed/
+data/uploads/

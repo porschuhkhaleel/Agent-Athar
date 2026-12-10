@@ -1,270 +1,168 @@
 import { useState } from 'react'
-import {
-  getProposals,
-  pollHardware,
-  runAdminAudit,
-  runPlanner,
-  seedDemo,
-  sendPatientMessage,
-} from './api'
+import { apiUrl, fmtTime, getApprovals, getAuditLog, getHealth, getRuns, resetDemo, setStore } from './api'
 import { usePolling } from './usePolling'
-import TelemetryPanel from './components/TelemetryPanel'
 import ProposalCard from './components/ProposalCard'
+import TelemetryPanel from './components/TelemetryPanel'
 import FlaggedRows from './components/FlaggedRows'
+import PatientKiosk from './components/PatientKiosk'
+import { AgentTrace, GoalBox, modeBadge } from './components/AgentPanel'
+import { Badge, Empty, ErrorNote, Icon, Panel, Spinner, btn } from './components/ui'
 
-const QUICK_PROMPTS = [
-  'Do you have Panadol Extra?',
-  'هل عندكم بنادول اكسترا؟',
-  'What dose of Panadol should I take for my headache?',
-  'book',
-]
+function TopBar({ health, error, onStore, onReset, busy }) {
+  const open = health?.store_status === 'open'
+  return (
+    <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
+      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-700 text-white" aria-hidden="true">
+            <svg viewBox="0 0 24 24" className="h-6 w-6" fill="currentColor"><path d="M10 4h4v6h6v4h-6v6h-4v-6H4v-4h6z" /></svg>
+          </div>
+          <div>
+            <div className="text-lg font-bold leading-tight text-slate-900">Agent Athar</div>
+            <div className="text-xs text-slate-500">Pharmacy supply agent · every action waits for a pharmacist</div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {error ? (
+            <Badge tone="red" icon="alert">Backend offline</Badge>
+          ) : health ? (
+            <>
+              <Badge tone="green" icon="check">Live</Badge>
+              {health.mode === 'llm' ? <Badge tone="teal" icon="spark">{health.mode_label}</Badge> : <Badge tone="gray" icon="bolt">Offline deterministic mode</Badge>}
+              <Badge tone={health.sensor_mode === 'serial' ? 'blue' : 'gray'} icon="thermo">Sensors: {health.sensor_label}</Badge>
+              <button onClick={() => onStore(open ? 'closed' : 'open')} disabled={busy}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 ${
+                  open ? 'bg-emerald-50 text-emerald-800 ring-emerald-600/20' : 'bg-slate-800 text-white ring-slate-800'}`}
+                title="Toggle store open/closed (decides local buzzer vs remote alarm)">
+                <span className={`h-2 w-2 rounded-full ${open ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+                Store {open ? 'open' : 'closed'} · switch
+              </button>
+            </>
+          ) : <Spinner label="Connecting" />}
+          <button className={btn.small} onClick={onReset} disabled={busy}><Icon name="refresh" className="h-3.5 w-3.5" /> Reset demo</button>
+        </div>
+      </div>
+    </header>
+  )
+}
 
-export default function App() {
-  const { data, error, loading, refresh } = usePolling(getProposals, 4000)
-  const [activeTab, setActiveTab] = useState('pharmacist')
-  const [opBusy, setOpBusy] = useState(false)
-  const [opNotice, setOpNotice] = useState('')
-
-  const [chatInput, setChatInput] = useState('')
-  const [chatBusy, setChatBusy] = useState(false)
-  const [messages, setMessages] = useState([
-    {
-      role: 'assistant',
-      text: 'Check live branch availability (English or Arabic) or book a pharmacist consultation.',
-      blocked: false,
-    },
-  ])
-
-  const pending = Array.isArray(data) ? data.filter((p) => p.status === 'pending') : []
-  const decided = Array.isArray(data) ? data.filter((p) => p.status !== 'pending') : []
-  const pendingCount = pending.length
-
-  async function runOp(label, fn) {
-    setOpBusy(true)
-    setOpNotice(`Running ${label}...`)
-    try {
-      const res = await fn()
-      setOpNotice(typeof res === 'string' ? res : JSON.stringify(res, null, 2))
-      refresh()
-    } catch (e) {
-      setOpNotice(`${label} failed: ${e.message}`)
-    } finally {
-      setOpBusy(false)
+function ActivityLog({ refreshKey }) {
+  const log = usePolling(() => getAuditLog(15), 5000, refreshKey)
+  const label = (e) => {
+    const d = e.details || {}
+    switch (e.event_type) {
+      case 'AGENT_RUN': return `Agent run #${d.run_id} (${d.mode}): ${d.refused ? 'refused' : `${(d.tools || []).length} tools, ${(d.proposals || []).filter((p) => p.created).length} new proposal(s)`}`
+      case 'APPROVAL_APPROVED': return `Proposal #${d.approval_id} approved${d.decision === 'EDIT' ? ' with edits' : ''}: ${(d.documents || []).join(', ')}`
+      case 'APPROVAL_REJECTED': return `Proposal #${d.approval_id} rejected (no action taken)`
+      case 'APPROVAL_DISPATCHED': return `Proposal #${d.approval_id}: Discord ${d.discord?.status || '-'}, email ${d.email?.status || '-'}`
+      case 'FILE_UPLOADED': return `File ${d.file}: ${d.rows_clean} clean, ${d.rows_flagged} flagged`
+      case 'ALARM_ACK': return `Alarm #${d.alarm_id} acknowledged`
+      case 'STORE_STATUS': return `Store set to ${d.status}`
+      case 'DEMO_RESET': return 'Demo data reset'
+      case 'TOOL_FAILED': return `Tool ${d.tool} failed: ${d.error}`
+      default: return e.event_type.replaceAll('_', ' ').toLowerCase()
     }
   }
+  return (
+    <Panel title="Activity log" icon="list" actions={<a className={btn.small} href={apiUrl('/api/audit-log.csv')}>Export CSV</a>}>
+      {log.loading && !log.data && <Spinner />}
+      {log.error && <ErrorNote>{log.error}</ErrorNote>}
+      {log.data?.length === 0 && <Empty>No activity yet.</Empty>}
+      <ul className="divide-y divide-slate-100 text-sm">
+        {(log.data || []).map((e) => (
+          <li key={e.id} className="flex gap-3 py-2">
+            <span className="w-28 shrink-0 text-xs text-slate-500">{fmtTime(e.created_at)}</span>
+            <span className="text-slate-700">{label(e)}</span>
+          </li>
+        ))}
+      </ul>
+    </Panel>
+  )
+}
 
-  async function handleChat(textToSend) {
-    const msg = (textToSend ?? chatInput).trim()
-    if (!msg || chatBusy) return
-    setChatInput('')
-    setMessages((prev) => [...prev, { role: 'user', text: msg }])
-    setChatBusy(true)
-    try {
-      const res = await sendPatientMessage(msg)
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: 'assistant',
-          text: res.reply,
-          blocked: Boolean(res.blocked_medical),
-        },
-      ])
-      refresh()
-    } catch (e) {
-      setMessages((prev) => [
-        ...prev,
-        { role: 'assistant', text: `Error: ${e.message}`, blocked: false },
-      ])
-    } finally {
-      setChatBusy(false)
-    }
+export default function App() {
+  const [key, setKey] = useState(0)
+  const bump = () => setKey((k) => k + 1)
+  const health = usePolling(getHealth, 5000, key)
+  const approvals = usePolling(getApprovals, 4000, key)
+  const runs = usePolling(() => getRuns(1), 6000, key)
+  const [lastRun, setLastRun] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState(null)
+
+  const rows = approvals.data || []
+  const pending = rows.filter((r) => r.status === 'PENDING_APPROVAL')
+  const decided = rows.filter((r) => r.status !== 'PENDING_APPROVAL')
+    .sort((a, b) => String(b.decided_at).localeCompare(String(a.decided_at))).slice(0, 4)
+  const run = lastRun || runs.data?.[0]
+
+  async function guarded(fn, ok) {
+    setBusy(true); setNotice(null)
+    try { await fn(); if (ok) setNotice(ok); setLastRun(null); bump() } catch (e) { setNotice(e.message) } finally { setBusy(false) }
   }
 
   return (
-    <main className="mx-auto max-w-5xl space-y-6 bg-gray-50 p-6">
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b pb-4">
-        <div>
-          <h1 className="text-2xl font-bold">Agent Athar: Smart Pharmacy System</h1>
-          <p className="text-sm text-gray-500">
-            Autonomous Cold-Chain, Inventory &amp; Safety Guardrails with Human-in-the-Loop Approval
-          </p>
-        </div>
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      <TopBar health={health.data} error={health.error} busy={busy}
+        onStore={(s) => guarded(() => setStore(s))}
+        onReset={() => window.confirm('Reset the demo? This clears proposals, decisions and audit results and regenerates the synthetic data. Old PDFs are archived.') &&
+          guarded(resetDemo, 'Demo reset: clean seeded state restored.')} />
 
-        <nav className="flex gap-2 rounded-lg border bg-white p-1 text-sm">
-          <button
-            type="button"
-            onClick={() => setActiveTab('pharmacist')}
-            className={`rounded-md px-3 py-1.5 font-medium ${
-              activeTab === 'pharmacist'
-                ? 'bg-slate-900 text-white'
-                : 'text-gray-700 hover:bg-gray-100'
-            }`}
-          >
-            Pharmacist Console ({pendingCount})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('patient')}
-            className={`rounded-md px-3 py-1.5 font-medium ${
-              activeTab === 'patient'
-                ? 'bg-emerald-700 text-white'
-                : 'text-gray-700 hover:bg-gray-100'
-            }`}
-          >
-            Patient Kiosk
-          </button>
-        </nav>
-      </header>
+      <main className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6">
+        {health.error && <ErrorNote>{health.error}</ErrorNote>}
+        {notice && <p className="rounded-lg bg-white px-4 py-2 text-sm text-slate-700 shadow-sm" role="status">{notice}</p>}
 
-      {activeTab === 'pharmacist' ? (
-        <>
-          <section className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-white p-3 text-sm">
-            <span className="font-medium text-gray-700">Agent Triggers &amp; Hardware Poll:</span>
-            <div className="flex flex-wrap gap-2">
-              <button
-                disabled={opBusy}
-                onClick={() => runOp('Reset & Seed Demo Data', () => seedDemo(true))}
-                className="rounded border bg-gray-50 px-3 py-1.5 font-medium hover:bg-gray-100"
-              >
-                Reset &amp; Seed Data
-              </button>
-              <button
-                disabled={opBusy}
-                onClick={() => runOp('Smart Expiry & Stock Audit', () => runAdminAudit())}
-                className="rounded bg-slate-800 px-3 py-1.5 font-medium text-white hover:bg-slate-700"
-              >
-                Run Smart Audit
-              </button>
-              <button
-                disabled={opBusy}
-                onClick={() => runOp('Supplier Bundle & Triage', () => runPlanner())}
-                className="rounded bg-indigo-600 px-3 py-1.5 font-medium text-white hover:bg-indigo-500"
-              >
-                Run Planner Loop
-              </button>
-              <button
-                disabled={opBusy}
-                onClick={() => runOp('Poll Arduino Shelf', () => pollHardware())}
-                className="rounded border bg-gray-50 px-3 py-1.5 font-medium hover:bg-gray-100"
-              >
-                Poll Shelf Sensor
-              </button>
-            </div>
-          </section>
+        <GoalBox onRan={(r) => { setLastRun(r); bump() }} />
+        {run?.refused && (
+          <div className="flex items-start gap-3 rounded-2xl border border-slate-300 bg-white p-4 text-sm text-slate-800" role="alert">
+            <Icon name="shield" className="mt-0.5 h-5 w-5 text-slate-600" />
+            <div><b>Goal refused.</b> {run.summary}</div>
+          </div>
+        )}
+        {run && !run.refused && (
+          <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-teal-50 px-4 py-3 text-sm text-teal-900">
+            {modeBadge(run.mode, run.mode_detail)} <span dir="auto">{run.summary}</span>
+          </div>
+        )}
 
-          {opNotice && (
-            <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-xl border bg-white p-3 text-xs text-gray-700">
-              {opNotice}
-            </pre>
-          )}
-
-          <TelemetryPanel />
-
-          <section>
-            <h2 className="text-lg font-semibold">Proposals awaiting approval</h2>
-            {loading && <p>Loading...</p>}
-            {error && <p className="text-red-600">Backend error: {error}</p>}
-            {data && pending.length === 0 && <p className="text-gray-500">No proposals waiting. Run the agent to create some.</p>}
-            <div className="mt-2 grid gap-4 md:grid-cols-2">
-              {pending.map((p) => (
-                <ProposalCard key={p.id} p={p} onDone={refresh} />
-              ))}
-            </div>
-          </section>
-
-          {decided.length > 0 && (
-            <section>
-              <h2 className="text-lg font-semibold">Recent decisions</h2>
-              <div className="mt-2 grid gap-4 md:grid-cols-2">
-                {decided.map((p) => (
-                  <ProposalCard key={p.id} p={p} onDone={refresh} />
-                ))}
+        <div className="grid gap-6 lg:grid-cols-5">
+          <div className="space-y-4 lg:col-span-3">
+            <Panel title={`Approval queue (${pending.length} waiting)`} icon="check" id="approvals">
+              {approvals.loading && !approvals.data && <Spinner />}
+              {approvals.error && <ErrorNote>{approvals.error}</ErrorNote>}
+              {approvals.data && pending.length === 0 && (
+                <Empty icon="check">Nothing waiting for approval. Run the agent with a goal, or simulate a fridge failure.</Empty>
+              )}
+              <div className="space-y-4">
+                {pending.map((r) => <ProposalCard key={r.id} row={r} onDone={bump} />)}
               </div>
-            </section>
-          )}
-
-          <FlaggedRows />
-        </>
-      ) : (
-        <section className="rounded-xl border bg-white p-5 shadow-sm">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-lg font-semibold">Patient Kiosk (Read-Only Stock &amp; Consultation Booking)</h2>
-              <p className="text-xs text-gray-500">
-                Blocked from medical advice, dosages, and admin inventory actions. Out-of-stock requests queue a transfer for pharmacist approval.
-              </p>
-            </div>
-            {pendingCount > 0 && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('pharmacist')}
-                className="rounded-full bg-amber-100 px-3 py-1 text-xs font-semibold text-amber-900 hover:bg-amber-200"
-              >
-                {pendingCount} pending action(s) in Pharmacist Console →
-              </button>
+            </Panel>
+            {decided.length > 0 && (
+              <Panel title="Recent decisions" icon="file">
+                <div className="space-y-4">{decided.map((r) => <ProposalCard key={r.id} row={r} onDone={bump} />)}</div>
+              </Panel>
             )}
           </div>
-
-          <div className="flex flex-wrap gap-2">
-            {QUICK_PROMPTS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                disabled={chatBusy}
-                onClick={() => handleChat(q)}
-                className="rounded-full border bg-gray-50 px-3 py-1 text-xs hover:bg-gray-100"
-              >
-                {q}
-              </button>
-            ))}
+          <div className="space-y-6 lg:col-span-2">
+            <TelemetryPanel health={health.data} refreshKey={key} onChange={bump} />
+            <Panel title="Agent trace" icon="bolt" id="trace">
+              {runs.error && !run ? <ErrorNote>{runs.error}</ErrorNote> : <AgentTrace run={run} />}
+            </Panel>
           </div>
+        </div>
 
-          <div className="mt-3 max-h-80 space-y-2 overflow-y-auto rounded-lg border bg-gray-50 p-3 text-sm">
-            {messages.map((m, idx) => (
-              <div
-                key={idx}
-                className={`rounded-lg p-2.5 ${
-                  m.role === 'user'
-                    ? 'ml-12 bg-slate-800 text-white'
-                    : m.blocked
-                      ? 'mr-12 border border-red-300 bg-red-50 text-red-900'
-                      : 'mr-12 border bg-white text-gray-800'
-                }`}
-              >
-                {m.blocked && (
-                  <span className="mb-1 block text-xs font-bold uppercase text-red-700">
-                    Medical Red-Line Blocked
-                  </span>
-                )}
-                <p className="whitespace-pre-wrap">{m.text}</p>
-              </div>
-            ))}
-          </div>
+        <div className="grid gap-6 lg:grid-cols-5">
+          <div className="lg:col-span-3"><FlaggedRows refreshKey={key} onChange={bump} /></div>
+          <div className="lg:col-span-2"><ActivityLog refreshKey={key} /></div>
+        </div>
 
-          <form
-            className="mt-3 flex gap-2"
-            onSubmit={(e) => {
-              e.preventDefault()
-              handleChat()
-            }}
-          >
-            <input
-              type="text"
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              placeholder="Ask in English or Arabic (e.g., Do you have Panadol Extra?)..."
-              className="flex-1 rounded-lg border px-3 py-2 text-sm"
-            />
-            <button
-              type="submit"
-              disabled={chatBusy || !chatInput.trim()}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-            >
-              Send
-            </button>
-          </form>
-        </section>
-      )}
-    </main>
+        {health.data?.patient_chat_enabled && <PatientKiosk />}
+
+        <footer className="pb-6 text-center text-xs text-slate-500">
+          All data is synthetic (seed 42). Sensor readings are {health.data?.sensor_mode === 'serial' ? 'from the Arduino' : 'simulated'}.
+          Every document, stock change and message happens only after a pharmacist approves. Times shown in Asia/Amman.
+        </footer>
+      </main>
+    </div>
   )
 }

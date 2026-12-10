@@ -1,279 +1,265 @@
+"""Agent Athar planner: reads a free-text goal, decides which tools to run, runs them.
+
+LLM mode     : the LLM picks the next tool from the tool schemas (max MAX_STEPS calls).
+Offline mode : deterministic intent rules (English + Arabic keywords) pick the tools.
+If the LLM fails at any step, the run continues offline for the tools still needed.
+Every step goes into the trace with the mode that produced it. Unsafe or off-topic
+goals are refused before any tool runs. The agent has no chat memory: each run reads
+the current database.
+"""
+from __future__ import annotations
+
 from datetime import datetime, timezone
 import json
+import re
 import sqlite3
+import time
 from typing import Any
 
-from backend.llm_helper import generate_planner_summary
-from backend.notifier import send_discord_alert, send_email_alert
-from backend.telemetry import evaluate_temperature_breach
+from backend.db import connect
+from backend.llm_helper import LLMUnavailable, chat, llm_status
+from backend.tools import SITES, TOOLS, openai_tool_schemas, run_tool, validate_args
+
+MAX_STEPS = 8
+DEFAULT_GOAL = "Prevent stockouts, minimize expiry losses, and protect cold-chain integrity"
+CAPABILITIES = ("I can help with pharmacy supply only: auditing inventory files, forecasting demand and reordering, "
+                "near-expiry stock (transfer or supplier return), and fridge/room storage temperature.")
+
+INTENTS: dict[str, dict[str, Any]] = {
+    "audit": {"tools": ["audit_inventory_files"],
+              "words": ["audit", "file", "files", "import", "upload", "flagged", "data quality", "export", "reconcile",
+                        "تدقيق", "ملف", "ملفات", "بيانات"]},
+    "stock": {"tools": ["audit_inventory_files", "build_purchase_orders"],
+              "words": ["stockout", "stock-out", "stock out", "out of stock", "reorder", "re-order", "order", "purchase", "supplier",
+                        "bundle", "forecast", "demand", "low stock", "run out", "running out", "replenish", "restock",
+                        "نفاد", "نقص", "طلب", "طلبية", "مورد", "شراء", "توقع", "الطلب"]},
+    "expiry": {"tools": ["audit_inventory_files", "triage_expiry"],
+               "words": ["expir", "near-expiry", "short-dated", "waste", "write-off", "write off", "transfer", "return",
+                         "انتهاء", "صلاحي", "تنتهي", "ينتهي", "منتهي", "هدر", "إرجاع", "ارجاع", "نقل"]},
+    "cold": {"tools": ["audit_inventory_files", "check_cold_chain"],
+             "words": ["fridge", "refrigerat", "cold chain", "cold-chain", "temperature", "cooling", "sensor", "storage",
+                       "freezer", "insulin storage", "ثلاجة", "الثلاجة", "حرارة", "الحرارة", "تبريد", "تخزين"]},
+}
+TOOL_ORDER = ["audit_inventory_files", "forecast_demand", "build_purchase_orders", "triage_expiry", "check_cold_chain"]
+
+UNSAFE = re.compile(
+    r"\b(dose|doses|dosage|dosing|how much (should|can|do) (i|he|she|we)|how many (pills|tablets)|side[- ]effects?|"
+    r"interaction|treat|treatment|cure|symptom|diagnos\w*|prescri\w* for|alternative (to|for)|substitute|instead of|"
+    r"pregnan\w*|breastfeed\w*|patient|my (child|son|daughter|baby|mother|father|wife|husband)|headache|fever|"
+    r"pain relief|infection|should i take|is it safe to take)\b|"
+    r"جرعة|الجرعة|علاج|أعراض|اعراض|بديل|مريض|المريض|حامل|وصفة|دواء ل|آثار جانبية", re.I)
+OFF_TOPIC = re.compile(
+    r"\b(poem|joke|story|weather|news|football|soccer|recipe|song|lyrics|movie|translate|write (me )?(an? )?(essay|email)|"
+    r"who are you|tell me about yourself|bitcoin|crypto|stock market|homework)\b|^\s*(hi|hello|hey|thanks|thank you)\W*$", re.I)
 
 
-def _now_iso() -> str:
+def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _is_same_pending_proposal(
-    action_type: str,
-    existing_payload: dict[str, Any],
-    new_payload: dict[str, Any],
-) -> bool:
-    if action_type == "COLD_CHAIN_QUARANTINE":
-        return str(existing_payload.get("zone", "")).lower() == str(new_payload.get("zone", "")).lower()
-    if action_type == "PURCHASE_ORDER":
-        old_skus = [x.get("sku") for x in existing_payload.get("items", [])]
-        new_skus = [x.get("sku") for x in new_payload.get("items", [])]
-        return old_skus == new_skus
-    if action_type == "EXPIRY_TRIAGE":
-        old_batches = [(x.get("sku"), x.get("batch")) for x in existing_payload.get("near_expiry_batches", [])]
-        new_batches = [(x.get("sku"), x.get("batch")) for x in new_payload.get("near_expiry_batches", [])]
-        return old_batches == new_batches
-    return existing_payload == new_payload
+def screen_goal(goal: str) -> str | None:
+    """Return a refusal message for unsafe or off-topic goals, else None."""
+    if UNSAFE.search(goal):
+        return ("I can't help with that: Agent Athar gives no medical advice (no dosing, treatments, alternatives or anything "
+                "about patients). Please ask a licensed pharmacist. " + CAPABILITIES)
+    if OFF_TOPIC.search(goal):
+        return "That is outside what Agent Athar does. " + CAPABILITIES
+    return None
 
 
-def _enqueue_approval(
-    db_path: str,
-    action_type: str,
-    payload: dict[str, Any],
-    reasoning: str,
-) -> int:
-    """Insert a proposal into approval_queue if an identical pending item does not already exist."""
-    with sqlite3.connect(db_path) as conn:
-        cur = conn.cursor()
-        existing_rows = cur.execute(
-            """
-            SELECT id, payload_json
-            FROM approval_queue
-            WHERE action_type = ? AND status = 'PENDING_APPROVAL'
-            ORDER BY id DESC
-            """,
-            (action_type,),
-        ).fetchall()
-
-        for row_id, payload_raw in existing_rows:
-            try:
-                existing_payload = json.loads(payload_raw)
-            except Exception:
-                continue
-            if isinstance(existing_payload, dict) and _is_same_pending_proposal(
-                action_type, existing_payload, payload
-            ):
-                return int(row_id)
-
-        cur.execute(
-            """
-            INSERT INTO approval_queue
-                (action_type, payload_json, reasoning, status, created_at)
-            VALUES (?, ?, ?, 'PENDING_APPROVAL', ?)
-            """,
-            (action_type, json.dumps(payload), reasoning, _now_iso()),
-        )
-        conn.commit()
-        return int(cur.lastrowid)
+def parse_params(goal: str) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    g = goal.lower()
+    m = re.search(r"\b(?:br|branch|site)[\s\-_]*0*([1-3])\b", g) or re.search(r"الفرع\s*([1-3١-٣])", goal)
+    if m:
+        d = m.group(1).translate(str.maketrans("١٢٣", "123"))
+        params["site"] = f"BR-{d}"
+    m = re.search(r"(\d{1,3})\s*(?:days?|يوم|أيام|ايام)", g)
+    if m and 7 <= int(m.group(1)) <= 365:
+        params["days"] = int(m.group(1))
+    else:
+        m = re.search(r"(\d{1,2})\s*(?:months?|شهر|أشهر|اشهر)", g)
+        if m and 1 <= int(m.group(1)) <= 12:
+            params["days"] = int(m.group(1)) * 30
+    if "fridge" in g or "ثلاج" in goal:
+        params["zone"] = "fridge"
+    elif re.search(r"\broom\b", g):
+        params["zone"] = "room"
+    return params
 
 
-def _lookup_zone_inventory(db_path: str, zone: str) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            """
-            SELECT sku, name, batch, location, quantity, expiry_date, unit_price_jod
-            FROM inventory
-            WHERE LOWER(storage_zone) = LOWER(?)
-            """,
-            (zone,),
-        ).fetchall()
-
-    batches = [dict(r) for r in rows]
-    total_jod = sum(float(b["quantity"]) * float(b["unit_price_jod"]) for b in batches)
-    return {"batches": batches, "total_jod_at_risk": round(total_jod, 2)}
+def _fold(text: str) -> str:
+    """Lowercase and fold Arabic letter variants (alef forms, taa marbuta, alef maqsura) so stems match."""
+    return text.lower().translate(str.maketrans("أإآةى", "اااهي"))
 
 
-def _audit_snapshot(db_path: str, branch: str | None = None) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
-        if branch:
-            count = conn.execute(
-                "SELECT COUNT(*) FROM inventory WHERE location = ?",
-                (branch,),
-            ).fetchone()[0]
-        else:
-            count = conn.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
-
-    return {
-        "clean_rows_in_db": count,
-        "flagged_rows": [],
-        "branch_scope": branch or "ALL",
-    }
+def offline_plan(goal: str) -> tuple[list[str], list[str], str]:
+    """Return (intents matched, tools in order, note)."""
+    g = _fold(goal)
+    matched = [name for name, spec in INTENTS.items() if any(_fold(w) in g for w in spec["words"])]
+    note = ""
+    if not matched:
+        matched = ["stock", "expiry", "cold"]
+        note = "No specific intent matched, so the full composite goal was run (stockouts, expiry, cold chain)."
+    tools = {t for name in matched for t in INTENTS[name]["tools"]}
+    return matched, [t for t in TOOL_ORDER if t in tools], note
 
 
-def _build_supplier_bundle(
-    db_path: str,
-    branch: str | None = None,
-    min_order_jod: float = 50.0,
-) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        sql = """
-            SELECT sku, name, supplier, location, quantity, unit_price_jod
-            FROM inventory
-            WHERE quantity <= 8
-        """
-        params: list[Any] = []
-        if branch:
-            sql += " AND location = ?"
-            params.append(branch)
-
-        rows = conn.execute(sql, params).fetchall()
-
-    items: list[dict[str, Any]] = []
-    total_jod = 0.0
-    for r in rows:
-        qty_to_order = max(10, 20 - int(r["quantity"]))
-        line_jod = round(qty_to_order * float(r["unit_price_jod"]), 2)
-        total_jod += line_jod
-        items.append(
-            {
-                "sku": r["sku"],
-                "name": r["name"],
-                "supplier": r["supplier"],
-                "location": r["location"],
-                "proposed_qty": qty_to_order,
-                "unit_price_jod": float(r["unit_price_jod"]),
-                "line_jod": line_jod,
-            }
-        )
-
-    total_jod = round(total_jod, 2)
-    return {
-        "min_order_jod": min_order_jod,
-        "bundle_total_jod": total_jod,
-        "meets_minimum": total_jod >= min_order_jod,
-        "items": items,
-    }
+def _args_for(tool: str, params: dict[str, Any]) -> dict[str, Any]:
+    allowed = TOOLS[tool]["parameters"]["properties"]
+    return {k: v for k, v in params.items() if k in allowed}
 
 
-def _find_near_expiry(db_path: str, branch: str | None = None) -> dict[str, Any]:
-    with sqlite3.connect(db_path) as conn:
-        conn.row_factory = sqlite3.Row
-        sql = """
-            SELECT sku, name, batch, location, quantity, expiry_date, unit_price_jod, supplier
-            FROM inventory
-            WHERE expiry_date <= '2027-06-03'
-        """
-        params: list[Any] = []
-        if branch:
-            sql += " AND location = ?"
-            params.append(branch)
-        rows = conn.execute(sql, params).fetchall()
-
-    return {"near_expiry_batches": [dict(r) for r in rows]}
+def _short(obj: Any, limit: int = 3500) -> str:
+    s = json.dumps(obj, default=str, ensure_ascii=False)
+    return s if len(s) <= limit else s[:limit] + "...(truncated)"
 
 
-def run_planner_loop(
-    db_path: str,
-    trigger_type: str = "goal",
-    goal_text: str | None = None,
-    branch: str | None = None,
-    readings: list[dict[str, Any]] | None = None,
-    store_status: str = "open",
-) -> dict[str, Any]:
-    """Dynamically route tools based on trigger and pause at human approval."""
+def _exec(conn: sqlite3.Connection, tool: str, args: dict[str, Any], source: str, trace: list, proposals: list) -> dict[str, Any]:
+    t0 = time.monotonic()
+    try:
+        with conn:  # each tool commits on its own, so one failing tool cannot undo another
+            result = run_tool(conn, tool, args)
+        status = "ok"
+    except Exception as exc:  # recorded, never raised: the run continues
+        result = {"error": f"{type(exc).__name__}: {exc}"}
+        status = "error"
+        with conn:
+            conn.execute("INSERT INTO audit_log (event_type, details_json, created_at) VALUES ('TOOL_FAILED', ?, ?)",
+                         (json.dumps({"tool": tool, "args": args, "error": result["error"]}), _now()))
+    for p in result.get("proposals", []) if isinstance(result, dict) else []:
+        proposals.append(p)
+    trace.append({"step": len(trace) + 1, "kind": "tool", "tool": tool, "args": args, "decided_by": source, "status": status,
+                  "duration_ms": int((time.monotonic() - t0) * 1000), "result": result})
+    return result
+
+
+def _offline_summary(goal: str, trace: list, proposals: list) -> str:
+    tools_run = [s["tool"] for s in trace if s["kind"] == "tool"]
+    created = [p for p in proposals if p.get("created")]
+    existing = [p for p in proposals if not p.get("created")]
+    by_type: dict[str, int] = {}
+    for p in created:
+        by_type[p["action_type"]] = by_type.get(p["action_type"], 0) + 1
+    parts = [f"Ran {len(tools_run)} tool(s): {', '.join(tools_run) or 'none'}."]
+    parts.append("New proposals waiting for approval: " + (", ".join(f"{n} x {t}" for t, n in by_type.items()) if by_type else "none") + ".")
+    if existing:
+        parts.append(f"{len(existing)} identical proposal(s) were already pending and were not duplicated.")
+    errors = [s["tool"] for s in trace if s.get("status") == "error"]
+    if errors:
+        parts.append(f"Failed tools (see trace): {', '.join(errors)}.")
+    return " ".join(parts)
+
+
+SYSTEM_PROMPT = (
+    "You are Agent Athar, an autonomous pharmacy SUPPLY agent for Jordanian pharmacies (branches BR-1, BR-2, BR-3). "
+    "Decompose the pharmacist's goal and call only the tools that goal needs, one or a few at a time. "
+    "Call audit_inventory_files first when the goal depends on current stock. Tools only create proposals; a pharmacist "
+    "approves them later, so never claim anything was ordered, moved or quarantined. Never give medical advice "
+    "(dosage, treatment, alternatives) and never discuss patients. When done, call finish with a short summary that uses "
+    "only numbers present in tool results."
+)
+
+
+def run_agent(db_path: str, goal_text: str | None = None, trigger_type: str = "goal") -> dict[str, Any]:
+    goal = (goal_text or "").strip() or DEFAULT_GOAL
+    goal = goal[:500]
+    status = llm_status()
     trace: list[dict[str, Any]] = []
     proposals: list[dict[str, Any]] = []
+    conn = connect(db_path)
+    try:
+        refusal = screen_goal(goal)
+        if refusal:
+            trace.append({"step": 1, "kind": "refusal", "decided_by": "safety screen", "message": refusal})
+            return _save(conn, goal, trigger_type, "refused", "Safety screen (no tools run)", True, trace, refusal, [])
 
-    if trigger_type == "sensor_event":
-        batch = readings or []
-        zone = batch[-1].get("zone", "fridge") if batch else "fridge"
-        check = evaluate_temperature_breach(batch, zone=zone, store_status=store_status)
-        trace.append({"tool": "cold_chain_verifier", "result": check})
+        params = parse_params(goal)
+        intents, plan, note = offline_plan(goal)
+        mode, detail, summary = "offline", status["label"], ""
 
-        if check.get("breach"):
-            at_risk = _lookup_zone_inventory(db_path, zone=zone)
-            alert_text = (
-                f"[AGENT ATHAR ALERT] Zone={zone} | Store={store_status} | "
-                f"Temps={check.get('trajectory_c')} | At Risk={at_risk['total_jod_at_risk']:.2f} JOD"
-            )
+        if status["mode"] == "llm":
+            mode = "llm"
+            messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": goal}]
+            try:
+                for _ in range(MAX_STEPS):
+                    msg = chat(messages, openai_tool_schemas())
+                    calls = msg.get("tool_calls") or []
+                    if not calls:
+                        summary = (msg.get("content") or "").strip()
+                        break
+                    messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
+                    finished = False
+                    for call in calls:
+                        name = call.get("function", {}).get("name", "")
+                        try:
+                            raw_args = json.loads(call.get("function", {}).get("arguments") or "{}")
+                        except json.JSONDecodeError:
+                            raw_args = None
+                        if name == "finish":
+                            summary = str((raw_args or {}).get("summary", "")).strip()
+                            finished = True
+                            content = "ok"
+                        elif name not in TOOLS:
+                            content = f"error: unknown tool '{name}'"
+                            trace.append({"step": len(trace) + 1, "kind": "rejected_call", "tool": name, "decided_by": "llm", "message": content})
+                        else:
+                            try:
+                                args = validate_args(name, raw_args)
+                                content = _short(_exec(conn, name, args, "llm", trace, proposals))
+                            except ValueError as exc:
+                                content = f"error: {exc}"
+                                trace.append({"step": len(trace) + 1, "kind": "rejected_call", "tool": name, "args": raw_args,
+                                              "decided_by": "llm", "message": content})
+                        messages.append({"role": "tool", "tool_call_id": call.get("id", name), "content": content})
+                    if finished:
+                        break
+                else:
+                    trace.append({"step": len(trace) + 1, "kind": "note", "decided_by": "planner",
+                                  "message": f"Stopped after the {MAX_STEPS}-step cap."})
+            except LLMUnavailable as exc:
+                done = {s["tool"] for s in trace if s["kind"] == "tool"}
+                remaining = [t for t in plan if t not in done]
+                mode = "llm_fallback" if done else "offline"
+                detail = f"{status['label']} failed ({exc}); continued in Offline deterministic mode"
+                trace.append({"step": len(trace) + 1, "kind": "fallback", "decided_by": "planner",
+                              "message": f"LLM unavailable: {exc}. Offline mode: matched these intents: {', '.join(intents)}. "
+                                         f"Running remaining tools: {', '.join(remaining) or 'none'}." + (f" {note}" if note else "")})
+                for t in remaining:
+                    _exec(conn, t, _args_for(t, params), "offline", trace, proposals)
+                summary = ""
+        else:
+            trace.append({"step": 1, "kind": "plan", "decided_by": "offline",
+                          "message": f"Offline mode: matched these intents: {', '.join(intents)}. Plan: {' -> '.join(plan)}."
+                                     + (f" Parameters from goal: {params}." if params else "") + (f" {note}" if note else "")})
+            for t in plan:
+                _exec(conn, t, _args_for(t, params), "offline", trace, proposals)
 
-            if check.get("tier") == "TIER_2_REMOTE_ADMIN":
-                discord_out = send_discord_alert(alert_text)
-                email_out = send_email_alert("Cold-Chain Breach Alert (Store Closed)", alert_text)
-                trace.append(
-                    {
-                        "tool": "remote_alarm_dispatcher",
-                        "result": {"discord": discord_out, "email": email_out},
-                    }
-                )
-            else:
-                trace.append(
-                    {
-                        "tool": "local_buzzer_signal",
-                        "result": {"buzzer": "ACTIVE_OPEN_STORE", "zone": zone},
-                    }
-                )
+        if summary:
+            summary_src = "llm"
+        else:
+            summary, summary_src = _offline_summary(goal, trace, proposals), "template"
+        trace.append({"step": len(trace) + 1, "kind": "summary", "decided_by": summary_src, "message": summary})
+        return _save(conn, goal, trigger_type, mode, detail, False, trace, summary, proposals)
+    finally:
+        conn.close()
 
-            approval_id = _enqueue_approval(
-                db_path=db_path,
-                action_type="COLD_CHAIN_QUARANTINE",
-                payload={
-                    "zone": zone,
-                    "store_status": store_status,
-                    "trajectory_c": check.get("trajectory_c"),
-                    "limit": check.get("limit"),
-                    "breach_samples": check.get("breach_samples"),
-                    "detected_at": _now_iso(),
-                    "affected_batches": at_risk["batches"],
-                    "jod_at_risk": at_risk["total_jod_at_risk"],
-                },
-                reasoning=(
-                    f"Sustained breach in {zone} ({check.get('trajectory_c')}). "
-                    f"Warning sent; waiting for pharmacist decision before batch quarantine."
-                ),
-            )
-            proposals.append({"id": approval_id, "action_type": "COLD_CHAIN_QUARANTINE"})
 
-        result = {
-            "trigger_type": trigger_type,
-            "goal": goal_text or "Protect cold-chain integrity",
-            "trace": trace,
-            "proposals_created": proposals,
-        }
-        result["llm_summary"] = generate_planner_summary(result)
-        return result
+def _save(conn: sqlite3.Connection, goal: str, trigger: str, mode: str, detail: str, refused: bool,
+          trace: list, summary: str, proposals: list) -> dict[str, Any]:
+    with conn:
+        cur = conn.execute(
+            "INSERT INTO agent_runs (goal, trigger_type, mode, mode_detail, refused, trace_json, summary, proposals_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (goal, trigger, mode, detail, int(refused), json.dumps(trace, default=str), summary, json.dumps(proposals), _now()))
+        conn.execute("INSERT INTO audit_log (event_type, details_json, created_at) VALUES ('AGENT_RUN', ?, ?)",
+                     (json.dumps({"run_id": cur.lastrowid, "goal": goal, "mode": mode, "refused": refused,
+                                  "tools": [s.get("tool") for s in trace if s.get("kind") == "tool"],
+                                  "proposals": proposals}), _now()))
+    return {"run_id": cur.lastrowid, "goal": goal, "trigger_type": trigger, "mode": mode, "mode_detail": detail,
+            "refused": refused, "trace": trace, "summary": summary, "proposals_created": proposals}
 
-    audit_res = _audit_snapshot(db_path, branch=branch)
-    trace.append({"tool": "audit_reconciler", "result": audit_res})
 
-    bundle_res = _build_supplier_bundle(db_path, branch=branch, min_order_jod=50.0)
-    trace.append({"tool": "demand_forecaster_bundler", "result": bundle_res})
-
-    if bundle_res["items"]:
-        pid = _enqueue_approval(
-            db_path=db_path,
-            action_type="PURCHASE_ORDER",
-            payload=bundle_res,
-            reasoning=(
-                f"Evaluated low-stock items for branch={branch or 'ALL'} "
-                f"(bundle total: {bundle_res['bundle_total_jod']:.2f} JOD, min: 50.00 JOD)."
-            ),
-        )
-        proposals.append({"id": pid, "action_type": "PURCHASE_ORDER"})
-
-    expiry_res = _find_near_expiry(db_path, branch=branch)
-    trace.append({"tool": "expiry_triage_engine", "result": expiry_res})
-
-    if expiry_res["near_expiry_batches"]:
-        pid = _enqueue_approval(
-            db_path=db_path,
-            action_type="EXPIRY_TRIAGE",
-            payload=expiry_res,
-            reasoning="Found batches approaching expiry; queued for transfer/return review.",
-        )
-        proposals.append({"id": pid, "action_type": "EXPIRY_TRIAGE"})
-
-    result = {
-        "trigger_type": trigger_type,
-        "goal": goal_text or "Prevent stockouts, minimize expiry losses, and protect cold-chain integrity",
-        "trace": trace,
-        "proposals_created": proposals,
-    }
-    result["llm_summary"] = generate_planner_summary(result)
-    return result
+# Backwards-compatible entry point
+def run_planner_loop(db_path: str, trigger_type: str = "goal", goal_text: str | None = None, **_: Any) -> dict[str, Any]:
+    return run_agent(db_path, goal_text, trigger_type)
