@@ -1,0 +1,12 @@
+@"
+.env
+*.db
+*.sqlite3
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+frontend/dist/
+.DS_Store
+"@ | Set-Content -Encoding UTF8 .gitignore
