@@ -1,4 +1,3 @@
-@"
 .env
 *.db
 *.sqlite3
@@ -8,5 +7,5 @@ __pycache__/
 venv/
 node_modules/
 frontend/dist/
+outputs/pdfs/*.pdf
 .DS_Store
-"@ | Set-Content -Encoding UTF8 .gitignore
