@@ -21,11 +21,15 @@ from typing import Any
 
 HEADER_ALIASES = {
     "sku": ["sku", "item code", "code", "product code", "item no", "item number", "article", "sku code"],
-    "name": ["name", "description", "product", "product name", "item name", "item", "item description"],
+    "name": ["name", "description", "product", "product name", "item name", "item", "item description",
+             "drug", "drug name", "drug label", "medicine", "product description"],
     "batch": ["batch", "batch no", "batch number", "lot", "lot no", "lot number", "batch lot"],
-    "expiry": ["expiry", "exp", "exp date", "expiry date", "expiration", "expiration date", "best before", "expires"],
-    "quantity": ["qty", "quantity", "qty on hand", "on hand", "stock", "units", "balance", "stock qty", "count"],
-    "price": ["price", "unit price", "unit cost", "cost", "price jod", "unit price jod", "price per unit"],
+    "expiry": ["expiry", "exp", "exp date", "expiry date", "expiration", "expiration date", "best before", "expires",
+               "use by", "use before", "exp dt", "expiry dt"],
+    "quantity": ["qty", "quantity", "qty on hand", "on hand", "stock", "units", "balance", "stock qty", "count",
+                 "packs", "boxes", "pack qty", "units on hand", "qty packs"],
+    "price": ["price", "unit price", "unit cost", "cost", "price jod", "unit price jod", "price per unit",
+              "cost pack", "cost per pack", "pack cost", "pack price"],
     "location": ["branch", "site", "location", "store", "branch code", "pharmacy"],
 }
 _ALIAS_LOOKUP = {alias: field for field, aliases in HEADER_ALIASES.items() for alias in aliases}
@@ -189,12 +193,18 @@ def read_records(name: str, data: bytes) -> tuple[list[dict[str, Any]], dict[str
         if not isinstance(obj, list):
             raise ValueError("JSON is not a list of items")
         return [r if isinstance(r, dict) else {"_value": r} for r in obj], meta, False
-    sample = text[:4096]
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
-    except csv.Error:
-        dialect = csv.excel
-    reader = csv.DictReader(io.StringIO(text), dialect=dialect)
+    # The delimiter is the one used most in the header line (robust against junk rows like ",,,,").
+    header = next((ln for ln in text.splitlines() if ln.strip()), "")
+    counts = {d: header.count(d) for d in ",;\t|"}
+    best = max(counts, key=counts.get)
+    if counts[best]:
+        reader = csv.DictReader(io.StringIO(text), delimiter=best)
+    else:
+        try:
+            dialect = csv.Sniffer().sniff(text[:4096], delimiters=",;\t|")
+        except csv.Error:
+            dialect = csv.excel
+        reader = csv.DictReader(io.StringIO(text), dialect=dialect)
     if not reader.fieldnames:
         raise ValueError("CSV has no header row")
     rows = []

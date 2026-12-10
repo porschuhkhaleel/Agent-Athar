@@ -16,7 +16,7 @@
 - The system stores **no personal data**: no patient records, customer names, phone numbers, national IDs or prescriptions.
 - Approval records say "Pharmacist on duty", not a person's name.
 - Optional notifications go to addresses configured by the user in `.env`. They are never stored in the repository.
-- The legacy patient chat prototype is off by default (`ENABLE_PATIENT_CHAT=false`) and outside the project scope. If someone enables it, a consultation booking stores only a random ID and a time slot, with no name, phone or medical details.
+- The legacy patient chat prototype is off by default (`ENABLE_PATIENT_CHAT=false`) and outside the project scope. If someone enables it, a consultation booking stores only a random ID (e.g. `PAT-6719`) and a fixed slot label that names a fictional pharmacist, with no patient name, phone or medical details. **Reset demo** clears these rows.
 
 ## Medical content
 - The data and the agent cover supply only: inventory, expiry, storage and ordering.

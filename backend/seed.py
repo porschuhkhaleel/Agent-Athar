@@ -21,7 +21,7 @@ from backend.db import connect, init_db, set_state
 
 RESET_TABLES = ["inventory", "sales_history", "suppliers", "products", "approval_queue", "documents",
                 "stock_movements", "flagged_rows", "ingested_files", "agent_runs", "alarms", "sensor_readings",
-                "audit_log", "app_state"]
+                "audit_log", "app_state", "consultations"]
 
 
 def _load_generator():

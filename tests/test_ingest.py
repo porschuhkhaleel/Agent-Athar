@@ -69,3 +69,11 @@ def test_parse_quantity_ok(raw, expected):
 def test_parse_quantity_flags(raw):
     q, reason = parse_quantity(raw)
     assert q is None and reason
+
+
+def test_pipe_delimited_file_with_junk_row(client):
+    content = ("Item No|Drug Label|LOT|Use By|Packs|Cost/Pack|Branch\n"
+               "ATH-1002|Ibuprofen 400mg Tablets (20s)|P-01|2027/10/31|40|1.80|BR-1\n"
+               ",,,,,,\n")
+    res = client.post("/api/ingest/upload", json={"filename": "pipe_export.txt", "content": content}).json()
+    assert res["rows_clean"] == 1 and res["rows_flagged"] == 1

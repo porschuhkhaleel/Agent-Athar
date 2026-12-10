@@ -169,7 +169,7 @@ See `.env.example`. Never commit `.env`.
 | `PDF_OUTPUT_DIR` | Where approved PDFs are saved (default `./outputs/pdfs`). |
 | `CORS_ORIGINS` | Dashboard origins allowed to call the API (default `http://localhost:5173` and `http://127.0.0.1:5173`). |
 | `DISCORD_WEBHOOK_URL`, `SMTP_*`, `ALERT_EMAIL_TO` | Optional notifications. When blank they are skipped and shown as "not configured"; the PDF is still generated. |
-| `ENABLE_PATIENT_CHAT` | Off by default. A legacy prototype feature outside the project scope. If enabled, a booking stores only a random ID (e.g. `P-1234`) and a time slot: no names or contact details. |
+| `ENABLE_PATIENT_CHAT` | Off by default. A legacy prototype feature outside the project scope. If enabled, a booking stores only a random ID (e.g. `PAT-6719`) and a fixed slot label naming a fictional pharmacist: no patient names or contact details. |
 | `frontend/.env` → `VITE_API_URL` | Backend URL used by the dashboard (default `http://localhost:8000`). |
 
 ## 8. Security model

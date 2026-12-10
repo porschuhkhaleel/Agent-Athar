@@ -117,3 +117,9 @@ def test_llm_mode_lets_the_model_choose_tools(client, monkeypatch):
     assert all(s["decided_by"] == "llm" for s in run["trace"] if s["kind"] == "tool")
     assert run["summary"] == "Triage proposals queued."
     assert pending(client, "EXPIRY_TRIAGE") and not pending(client, "PURCHASE_ORDER")
+
+
+def test_forecast_goal_uses_the_forecast_tool_only(client):
+    run = client.post("/api/agent/run", json={"goal_text": "Forecast demand and days of stock"}).json()
+    assert "forecast_demand" in tools_run(run) and "build_purchase_orders" not in tools_run(run)
+    assert pending(client) == []  # a forecast is read-only: no proposals
