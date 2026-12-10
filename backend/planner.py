@@ -137,6 +137,7 @@ def _build_supplier_bundle(
                 "supplier": r["supplier"],
                 "location": r["location"],
                 "proposed_qty": qty_to_order,
+                "unit_price_jod": float(r["unit_price_jod"]),
                 "line_jod": line_jod,
             }
         )
@@ -216,6 +217,9 @@ def run_planner_loop(
                     "zone": zone,
                     "store_status": store_status,
                     "trajectory_c": check.get("trajectory_c"),
+                    "limit": check.get("limit"),
+                    "breach_samples": check.get("breach_samples"),
+                    "detected_at": _now_iso(),
                     "affected_batches": at_risk["batches"],
                     "jod_at_risk": at_risk["total_jod_at_risk"],
                 },

@@ -3,17 +3,19 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from typing import Any
+from typing import Any, Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
+from backend.actions import ActionError, dispatch, execute_approved
 from backend.agents import check_iot, patient_reply, run_audit
-from backend.db import init_db
+from backend.db import connect, init_db
 from backend.notifier import send_discord_alert, send_email_alert
 from backend.planner import run_planner_loop
 from backend.seed import seed_demo_data
@@ -94,7 +96,7 @@ class SeedDemoInput(BaseModel):
 
 
 class ApprovalDecisionInput(BaseModel):
-    decision: str  # APPROVE | EDIT | REJECT
+    decision: Literal["APPROVE", "EDIT", "REJECT", "approve", "edit", "reject"]
     edited_payload: dict[str, Any] | None = None
     note: str | None = None
 
@@ -352,96 +354,121 @@ def poll_sensor(body: PollSensorInput) -> dict[str, Any]:
     return planner_out
 
 
+def _approval_row_to_dict(r: sqlite3.Row) -> dict[str, Any]:
+    d = dict(r)
+    d["payload"] = json.loads(d.pop("payload_json"))
+    raw = d.pop("result_json", None)
+    d["result"] = json.loads(raw) if raw else None
+    return d
+
+
 @app.get("/api/approvals")
 def get_approvals() -> list[dict[str, Any]]:
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
+    with connect(DB_PATH) as conn:
         rows = conn.execute("SELECT * FROM approval_queue ORDER BY id DESC").fetchall()
+    return [_approval_row_to_dict(r) for r in rows]
 
-    items = []
-    for r in rows:
-        d = dict(r)
-        d["payload"] = json.loads(d.pop("payload_json"))
-        items.append(d)
-    return items
+
+def _audit(conn: sqlite3.Connection, event: str, details: dict[str, Any]) -> None:
+    conn.execute(
+        "INSERT INTO audit_log (event_type, details_json, created_at) VALUES (?, ?, ?)",
+        (event, json.dumps(details, default=str), _now_iso()),
+    )
 
 
 @app.post("/api/approvals/{approval_id}/decision")
 def decide_approval(approval_id: int, body: ApprovalDecisionInput) -> dict[str, Any]:
-    decision = body.decision.strip().upper()
-    if decision not in {"APPROVE", "EDIT", "REJECT"}:
-        raise HTTPException(status_code=400, detail="Decision must be APPROVE, EDIT, or REJECT")
+    """Pharmacist decision. Only a PENDING_APPROVAL item can be decided, exactly once.
+
+    APPROVE / EDIT: generate the PDF(s), apply stock changes, then dispatch Discord/email.
+    REJECT: record the decision only. No document, no stock change, no message.
+    """
+    decision = body.decision.upper()
+    if decision == "EDIT" and body.edited_payload is None:
+        raise HTTPException(status_code=422, detail="EDIT requires edited_payload")
 
     now = _now_iso()
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.row_factory = sqlite3.Row
+    created_paths: list[str] = []
+    conn = connect(DB_PATH)
+    conn.isolation_level = None  # manual transaction: BEGIN IMMEDIATE serialises concurrent decisions
+    try:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM approval_queue WHERE id = ?", (approval_id,)).fetchone()
         if not row:
+            conn.execute("ROLLBACK")
             raise HTTPException(status_code=404, detail="Approval item not found")
-
-        payload = json.loads(row["payload_json"])
-        if body.edited_payload is not None:
-            payload = body.edited_payload
+        if row["status"] != "PENDING_APPROVAL":
+            conn.execute("ROLLBACK")
+            raise HTTPException(
+                status_code=409,
+                detail=f"Proposal #{approval_id} was already decided (status {row['status']}). Nothing was done.",
+            )
 
         if decision == "REJECT":
+            result = {"decision": "REJECT", "documents": [], "stock_changes": [], "dispatch": None}
             conn.execute(
-                """
-                UPDATE approval_queue
-                SET status = 'REJECTED', reviewer_note = ?, decided_at = ?
-                WHERE id = ?
-                """,
-                (body.note, now, approval_id),
+                "UPDATE approval_queue SET status = 'REJECTED', reviewer_note = ?, decided_at = ?, result_json = ? WHERE id = ?",
+                (body.note, now, json.dumps(result), approval_id),
             )
-            conn.execute(
-                """
-                INSERT INTO audit_log (event_type, details_json, created_at)
-                VALUES ('APPROVAL_REJECTED', ?, ?)
-                """,
-                (json.dumps({"approval_id": approval_id, "note": body.note}), now),
-            )
-            conn.commit()
-            return {
-                "approval_id": approval_id,
-                "status": "REJECTED",
-                "external_action_taken": False,
-            }
+            _audit(conn, "APPROVAL_REJECTED", {"approval_id": approval_id, "action_type": row["action_type"], "note": body.note})
+            conn.execute("COMMIT")
+            return {"approval_id": approval_id, "status": "REJECTED", "external_action_taken": False, **result}
 
+        original = json.loads(row["payload_json"])
+        payload = body.edited_payload if decision == "EDIT" else original
+        try:
+            executed = execute_approved(conn, approval_id, row["action_type"], payload, row["reasoning"], now)
+        except ActionError as exc:
+            conn.execute("ROLLBACK")
+            raise HTTPException(status_code=422, detail=f"Cannot execute proposal #{approval_id}: {exc}. It is still pending.")
+        created_paths = [d["path"] for d in executed["documents"]]
+
+        result = {"decision": decision, "edited": decision == "EDIT", **executed, "dispatch": None}
         conn.execute(
-            """
-            UPDATE approval_queue
-            SET status = 'APPROVED', payload_json = ?, reviewer_note = ?, decided_at = ?
-            WHERE id = ?
-            """,
-            (json.dumps(payload), body.note, now, approval_id),
+            """UPDATE approval_queue SET status = 'APPROVED', payload_json = ?, reviewer_note = ?, decided_at = ?, result_json = ?
+               WHERE id = ?""",
+            (json.dumps(payload), body.note, now, json.dumps(result), approval_id),
         )
+        _audit(conn, "APPROVAL_APPROVED", {
+            "approval_id": approval_id, "action_type": row["action_type"], "decision": decision,
+            "original_payload": original if decision == "EDIT" else None,
+            "documents": [d["doc_id"] for d in executed["documents"]], "stock_changes": executed["stock_changes"],
+        })
+        conn.execute("COMMIT")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        for p in created_paths:
+            Path(p).unlink(missing_ok=True)
+        with connect(DB_PATH) as c2:
+            _audit(c2, "APPROVAL_EXECUTION_FAILED", {"approval_id": approval_id, "error": f"{type(exc).__name__}: {exc}"})
+        raise HTTPException(status_code=500, detail=f"Execution failed ({type(exc).__name__}: {exc}). Proposal #{approval_id} is still pending; nothing was changed.")
+    finally:
+        conn.close()
 
-        summary = f"[AGENT ATHAR APPROVED] Item #{approval_id} ({row['action_type']}) | Note: {body.note or 'None'}"
-        discord_res = send_discord_alert(summary)
-        email_res = send_email_alert(f"Approved Action #{approval_id}: {row['action_type']}", summary)
+    # External dispatch only after the decision and stock changes are committed.
+    sent = dispatch(approval_id, row["action_type"], result["documents"])
+    result["dispatch"] = sent
+    with connect(DB_PATH) as c3:
+        c3.execute("UPDATE approval_queue SET result_json = ? WHERE id = ?", (json.dumps(result), approval_id))
+        _audit(c3, "APPROVAL_DISPATCHED", {"approval_id": approval_id, **sent})
+    return {"approval_id": approval_id, "status": "APPROVED", "external_action_taken": True, **result}
 
-        conn.execute(
-            """
-            INSERT INTO audit_log (event_type, details_json, created_at)
-            VALUES ('APPROVAL_APPROVED', ?, ?)
-            """,
-            (
-                json.dumps(
-                    {
-                        "approval_id": approval_id,
-                        "action_type": row["action_type"],
-                        "discord": discord_res,
-                        "email": email_res,
-                    }
-                ),
-                now,
-            ),
-        )
-        conn.commit()
 
-        return {
-            "approval_id": approval_id,
-            "status": "APPROVED",
-            "external_action_taken": True,
-            "discord": discord_res,
-            "email": email_res,
-        }
+@app.get("/api/documents")
+def list_documents(limit: int = 50) -> list[dict[str, Any]]:
+    with connect(DB_PATH) as conn:
+        rows = conn.execute("SELECT * FROM documents ORDER BY id DESC LIMIT ?", (max(1, min(limit, 200)),)).fetchall()
+    return [{**dict(r), "url": f"/api/documents/{r['doc_id']}"} for r in rows]
+
+
+@app.get("/api/documents/{doc_id}")
+def get_document(doc_id: str) -> FileResponse:
+    """Serve a generated PDF. The path comes from the documents table, never from the URL."""
+    with connect(DB_PATH) as conn:
+        row = conn.execute("SELECT file_path FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+    if not row or not Path(row["file_path"]).is_file():
+        raise HTTPException(status_code=404, detail=f"Document {doc_id} not found")
+    return FileResponse(row["file_path"], media_type="application/pdf", filename=f"{doc_id}.pdf")

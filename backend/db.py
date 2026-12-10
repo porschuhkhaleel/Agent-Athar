@@ -90,7 +90,52 @@ def init_db(db_path: str) -> None:
         )
         """)
 
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS documents (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            doc_id TEXT NOT NULL UNIQUE,
+            doc_type TEXT NOT NULL,
+            approval_id INTEGER,
+            file_path TEXT NOT NULL,
+            total_jod REAL,
+            created_at TEXT NOT NULL
+        )
+        """)
+
+        cur.execute("""
+        CREATE TABLE IF NOT EXISTS stock_movements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            movement_type TEXT NOT NULL,
+            sku TEXT NOT NULL,
+            batch TEXT,
+            from_location TEXT,
+            to_location TEXT,
+            quantity INTEGER NOT NULL,
+            value_jod REAL,
+            doc_id TEXT,
+            approval_id INTEGER,
+            created_at TEXT NOT NULL
+        )
+        """)
+
+        # Columns added after the first release: add them to existing databases too.
+        _ensure_column(cur, "inventory", "status", "TEXT NOT NULL DEFAULT 'ACTIVE'")
+        _ensure_column(cur, "approval_queue", "result_json", "TEXT")
+
         conn.commit()
+
+
+def _ensure_column(cur: sqlite3.Cursor, table: str, column: str, ddl: str) -> None:
+    cols = {row[1] for row in cur.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def connect(db_path: str) -> sqlite3.Connection:
+    """Single connection helper: row access by name and a busy timeout to avoid 'database is locked'."""
+    conn = sqlite3.connect(db_path, timeout=10)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def add_log(conn: sqlite3.Connection, actor: str, step: str, detail: str) -> None:

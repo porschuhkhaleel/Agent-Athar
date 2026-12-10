@@ -35,7 +35,9 @@ export default function App() {
     },
   ])
 
-  const pendingCount = Array.isArray(data) ? data.length : 0
+  const pending = Array.isArray(data) ? data.filter((p) => p.status === 'pending') : []
+  const decided = Array.isArray(data) ? data.filter((p) => p.status !== 'pending') : []
+  const pendingCount = pending.length
 
   async function runOp(label, fn) {
     setOpBusy(true)
@@ -162,13 +164,24 @@ export default function App() {
             <h2 className="text-lg font-semibold">Proposals awaiting approval</h2>
             {loading && <p>Loading...</p>}
             {error && <p className="text-red-600">Backend error: {error}</p>}
-            {data?.length === 0 && <p className="text-gray-500">No proposals yet.</p>}
+            {data && pending.length === 0 && <p className="text-gray-500">No proposals waiting. Run the agent to create some.</p>}
             <div className="mt-2 grid gap-4 md:grid-cols-2">
-              {data?.map((p) => (
+              {pending.map((p) => (
                 <ProposalCard key={p.id} p={p} onDone={refresh} />
               ))}
             </div>
           </section>
+
+          {decided.length > 0 && (
+            <section>
+              <h2 className="text-lg font-semibold">Recent decisions</h2>
+              <div className="mt-2 grid gap-4 md:grid-cols-2">
+                {decided.map((p) => (
+                  <ProposalCard key={p.id} p={p} onDone={refresh} />
+                ))}
+              </div>
+            </section>
+          )}
 
           <FlaggedRows />
         </>

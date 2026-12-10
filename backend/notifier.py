@@ -53,6 +53,7 @@ def send_email_alert(
     subject: str,
     body: str,
     attachment_path: str | None = None,
+    attachment_paths: list[str] | None = None,
 ) -> dict[str, Any]:
     """Send an SMTP email with optional PDF attachment and graceful fallback on error."""
     host = (os.getenv("SMTP_HOST") or "").strip()
@@ -75,14 +76,16 @@ def send_email_alert(
     msg["To"] = recipient
     msg.set_content(body)
 
-    if attachment_path and os.path.exists(attachment_path):
-        with open(attachment_path, "rb") as f:
-            msg.add_attachment(
-                f.read(),
-                maintype="application",
-                subtype="pdf",
-                filename=os.path.basename(attachment_path),
-            )
+    paths = list(attachment_paths or []) + ([attachment_path] if attachment_path else [])
+    for path in paths:
+        if path and os.path.exists(path):
+            with open(path, "rb") as f:
+                msg.add_attachment(
+                    f.read(),
+                    maintype="application",
+                    subtype="pdf",
+                    filename=os.path.basename(path),
+                )
 
     try:
         with smtplib.SMTP(host, port, timeout=6) as server:

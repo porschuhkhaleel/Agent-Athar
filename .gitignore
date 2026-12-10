@@ -1,13 +1,28 @@
+# Secrets: only .env.example is committed
 .env
 .env.*
 !.env.example
+
+# Local databases (regenerate with the seed endpoint / script)
 *.db
+*.db-wal
+*.db-shm
 *.sqlite3
+
+# Generated documents
+outputs/
+
+# Python
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+.pytest_cache/
+
+# Node
 node_modules/
 frontend/dist/
-outputs/pdfs/*.pdf
+
+# OS
 .DS_Store
+Thumbs.db

@@ -3,7 +3,17 @@ async function request(path, options) {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   })
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText} on ${path}`)
+  if (!res.ok) {
+    // Show the backend's own explanation (e.g. "already decided") instead of a bare status code.
+    let detail = ''
+    try {
+      const body = await res.json()
+      detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail ?? body)
+    } catch {
+      detail = res.statusText
+    }
+    throw new Error(`${res.status}: ${detail}`)
+  }
   return res.json()
 }
 
@@ -14,6 +24,13 @@ function mapApprovalToProposal(row) {
   const payload = row.payload || {}
   const type = row.action_type
   const status = row.status === 'PENDING_APPROVAL' ? 'pending' : String(row.status || '').toLowerCase()
+  const decision = {
+    decidedAt: row.decided_at || null,
+    documents: row.result?.documents || [],
+    stockChanges: row.result?.stock_changes || [],
+    dispatch: row.result?.dispatch || null,
+    note: row.reviewer_note || null,
+  }
 
   if (type === 'PURCHASE_ORDER') {
     const items = payload.items || []
@@ -30,6 +47,8 @@ function mapApprovalToProposal(row) {
       valueJod: Number(payload.bundle_total_jod ?? 0).toFixed(2),
       status,
       aiReasoning: row.reasoning,
+      actionType: type,
+      ...decision,
     }
   }
 
@@ -45,6 +64,8 @@ function mapApprovalToProposal(row) {
       valueJod: Number(payload.value_jod ?? 0).toFixed(2),
       status,
       aiReasoning: row.reasoning,
+      actionType: type,
+      ...decision,
     }
   }
 
@@ -67,6 +88,8 @@ function mapApprovalToProposal(row) {
       valueJod: totalJod.toFixed(2),
       status,
       aiReasoning: row.reasoning,
+      actionType: type,
+      ...decision,
     }
   }
 
@@ -82,6 +105,8 @@ function mapApprovalToProposal(row) {
       valueJod: Number(payload.value_jod ?? 0).toFixed(2),
       status,
       aiReasoning: row.reasoning,
+      actionType: type,
+      ...decision,
     }
   }
 
@@ -97,6 +122,8 @@ function mapApprovalToProposal(row) {
       valueJod: Number(payload.value_jod ?? 0).toFixed(2),
       status,
       aiReasoning: row.reasoning,
+      actionType: type,
+      ...decision,
     }
   }
 
@@ -112,6 +139,8 @@ function mapApprovalToProposal(row) {
       valueJod: Number(payload.value_jod ?? 0).toFixed(2),
       status,
       aiReasoning: row.reasoning,
+      actionType: type,
+      ...decision,
     }
   }
 
@@ -129,14 +158,20 @@ function mapApprovalToProposal(row) {
     valueJod: Number(payload.jod_at_risk ?? 0).toFixed(2),
     status,
     aiReasoning: row.reasoning,
+    actionType: type,
+    ...decision,
   }
 }
 
+// Pending proposals first, then the most recent decisions (so the result of a decision stays visible).
 export async function getProposals() {
   const rows = await request('/api/approvals')
-  return rows
-    .filter((r) => r.status === 'PENDING_APPROVAL')
-    .map(mapApprovalToProposal)
+  const pending = rows.filter((r) => r.status === 'PENDING_APPROVAL')
+  const decided = rows
+    .filter((r) => r.status !== 'PENDING_APPROVAL')
+    .sort((a, b) => String(b.decided_at || '').localeCompare(String(a.decided_at || '')))
+    .slice(0, 6)
+  return [...pending, ...decided].map(mapApprovalToProposal)
 }
 
 export async function getFlaggedRows() {
