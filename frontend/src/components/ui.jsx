@@ -47,7 +47,7 @@ export function Badge({ tone = 'gray', icon, children, className = '' }) {
 
 export function Panel({ title, icon, actions, children, className = '', id }) {
   return (
-    <section id={id} className={`rounded-2xl border border-slate-200 bg-white shadow-sm ${className}`} aria-label={title}>
+    <section id={id} className={`min-w-0 rounded-2xl border border-slate-200 bg-white shadow-sm ${className}`} aria-label={title}>
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3.5">
         <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
           {icon && <Icon name={icon} className="h-5 w-5 text-teal-700" />}

@@ -152,11 +152,11 @@ export default function ProposalCard({ row, onDone }) {
       </dl>
 
       {d.lines.length > 0 && (
-        <div className="mt-3 overflow-x-auto px-5">
+        <div className="mx-5 mt-3 max-h-60 overflow-auto rounded-lg border border-slate-100">
           <table className="w-full min-w-[520px] text-sm">
-            <thead>
+            <thead className="sticky top-0 bg-white">
               <tr className="border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                {d.columns.map((c, i) => <th key={c} className={`py-2 pr-3 font-semibold ${i >= d.columns.length - 2 ? 'text-right' : ''}`}>{c}</th>)}
+                {d.columns.map((c, i) => <th key={c} className={`py-2 pl-3 pr-3 font-semibold ${i >= d.columns.length - 2 ? 'text-right' : ''}`}>{c}</th>)}
               </tr>
             </thead>
             <tbody>
@@ -165,7 +165,7 @@ export default function ProposalCard({ row, onDone }) {
                 const qty = isQuarantine ? l.qty : Number(edits[l.key] ?? l.qty)
                 return (
                   <tr key={l.key} className={`border-b border-slate-100 ${isQuarantine && !included ? 'opacity-40' : ''}`}>
-                    {l.cells.map((c, i) => <td key={i} className="py-2 pr-3 align-top">{c}</td>)}
+                    {l.cells.map((c, i) => <td key={i} className="py-2 pl-3 pr-3 align-top">{c}</td>)}
                     {isQuarantine && (
                       <td className="py-2 pr-3 align-top">
                         {editing ? (
@@ -181,7 +181,7 @@ export default function ProposalCard({ row, onDone }) {
                           className="w-20 rounded-md border border-slate-300 px-2 py-1 text-right" />
                       ) : qty}
                     </td>
-                    <td className="py-2 text-right align-top tabular-nums">{(qty * Number(l.unit || 0)).toFixed(2)}</td>
+                    <td className="py-2 pr-3 text-right align-top tabular-nums">{(qty * Number(l.unit || 0)).toFixed(2)}</td>
                   </tr>
                 )
               })}

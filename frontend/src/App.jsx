@@ -11,7 +11,7 @@ import { Badge, Empty, ErrorNote, Icon, Panel, Spinner, btn } from './components
 function TopBar({ health, error, onStore, onReset, busy }) {
   const open = health?.store_status === 'open'
   return (
-    <header className="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <header className="z-10 border-b sm:sticky sm:top-0 border-slate-200 bg-white/95 backdrop-blur">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-teal-700 text-white" aria-hidden="true">
@@ -126,7 +126,7 @@ export default function App() {
         )}
 
         <div className="grid gap-6 lg:grid-cols-5">
-          <div className="space-y-4 lg:col-span-3">
+          <div className="min-w-0 space-y-4 lg:col-span-3">
             <Panel title={`Approval queue (${pending.length} waiting)`} icon="check" id="approvals">
               {approvals.loading && !approvals.data && <Spinner />}
               {approvals.error && <ErrorNote>{approvals.error}</ErrorNote>}
@@ -143,7 +143,7 @@ export default function App() {
               </Panel>
             )}
           </div>
-          <div className="space-y-6 lg:col-span-2">
+          <div className="min-w-0 space-y-6 lg:col-span-2">
             <TelemetryPanel health={health.data} refreshKey={key} onChange={bump} />
             <Panel title="Agent trace" icon="bolt" id="trace">
               {runs.error && !run ? <ErrorNote>{runs.error}</ErrorNote> : <AgentTrace run={run} />}
@@ -152,8 +152,8 @@ export default function App() {
         </div>
 
         <div className="grid gap-6 lg:grid-cols-5">
-          <div className="lg:col-span-3"><FlaggedRows refreshKey={key} onChange={bump} /></div>
-          <div className="lg:col-span-2"><ActivityLog refreshKey={key} /></div>
+          <div className="min-w-0 lg:col-span-3"><FlaggedRows refreshKey={key} onChange={bump} /></div>
+          <div className="min-w-0 lg:col-span-2"><ActivityLog refreshKey={key} /></div>
         </div>
 
         {health.data?.patient_chat_enabled && <PatientKiosk />}

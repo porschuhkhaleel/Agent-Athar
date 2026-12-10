@@ -24,7 +24,7 @@
 - The agent refuses dosing, treatment and drug-alternative questions.
 
 ## Reproducing the data
-Both of the commands below regenerate exactly the same synthetic data set (seed 42), shifted to today's date:
+This command regenerates exactly the same synthetic data set (seed 42), shifted to today's date:
 ```
 python scripts/seed.py --reset
 ```

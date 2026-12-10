@@ -93,7 +93,16 @@ export default function FlaggedRows({ refreshKey, onChange }) {
                   <tr key={r.id} className="border-t border-slate-100 align-top">
                     <td className="whitespace-nowrap px-3 py-2"><b>{r.file_name}</b><div className="text-xs text-slate-500">row {r.row_number} · {fmtTime(r.created_at)}</div></td>
                     <td className="px-3 py-2 text-amber-900">{r.reasons.split('; ').map((x) => <div key={x}>• {x}</div>)}</td>
-                    <td className="px-3 py-2"><code className="block max-w-xs break-all text-xs text-slate-600">{JSON.stringify(r.raw)}</code></td>
+                    <td className="px-3 py-2">
+                      <dl className="grid max-w-xs grid-cols-[auto_1fr] gap-x-2 text-xs">
+                        {Object.entries(r.raw || {}).filter(([k]) => !k.startsWith('_')).map(([k, v]) => (
+                          <div key={k} className="contents">
+                            <dt className="text-slate-500">{k}</dt>
+                            <dd className="break-all text-slate-800">{v === null || String(v).trim() === '' ? <i className="text-amber-700">(blank)</i> : String(v)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </td>
                   </tr>
                 ))}
               </tbody>
