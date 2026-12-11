@@ -125,3 +125,45 @@ def test_oversized_pdf_is_not_sent(client, discord, monkeypatch):
     res = client.post(f"/api/approvals/{po['id']}/decision", json={"decision": "APPROVE"}).json()
     assert res["discord"]["status"] == "FAILED" and "limit" in res["discord"]["reason"] and discord.calls == []
     assert client.get(f"/api/approvals/{po['id']}/pdf").status_code == 200
+
+
+def _petra(client):
+    client.post("/api/agent/run", json={"goal_text": "Prevent stockouts"})
+    return next(a for a in pending(client, "PURCHASE_ORDER") if a["payload"]["supplier"] == "Petra MedTrade")
+
+
+def _shrunk(po):
+    return dict(po["payload"], items=[dict(po["payload"]["items"][0], proposed_qty=1)])  # 4.50 JOD vs 60 JOD minimum
+
+
+def test_order_below_supplier_minimum_is_blocked(client, discord):
+    po = _petra(client)
+    r = client.post(f"/api/approvals/{po['id']}/decision", json={"decision": "EDIT", "edited_payload": _shrunk(po)})
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert detail["code"] == "BELOW_SUPPLIER_MINIMUM" and detail["shortfalls"][0]["shortfall_jod"] == 55.5
+    assert "still pending; nothing was generated or sent" in detail["message"]
+    assert next(a for a in client.get("/api/approvals").json() if a["id"] == po["id"])["status"] == "PENDING_APPROVAL"
+    assert discord.calls == [] and client.get(f"/api/approvals/{po['id']}/pdf").status_code == 404
+    assert any(e["event_type"] == "APPROVAL_BLOCKED_BELOW_MINIMUM" for e in client.get("/api/audit-log").json())
+
+
+def test_below_minimum_override_is_explicit_logged_and_on_the_pdf(client, discord):
+    import pymupdf
+    po = _petra(client)
+    r = client.post(f"/api/approvals/{po['id']}/decision",
+                    json={"decision": "EDIT", "edited_payload": _shrunk(po), "override_minimum": True})
+    assert r.status_code == 200
+    res = r.json()
+    assert res["status"] == "APPROVED" and res["below_minimum_override"] is True and len(discord.calls) == 1
+    text = " ".join(" ".join(pg.get_text() for pg in pymupdf.open(res["document"]["path"])).split())
+    assert "NOT met (short by 55.50 JOD)" in text and "pharmacist override" in text
+    assert "Edited by the pharmacist" in text  # the agent's original reasoning is not presented as describing the edit
+    logged = [e for e in client.get("/api/audit-log").json() if e["event_type"] == "APPROVAL_APPROVED"]
+    assert logged and logged[0]["details"]["below_minimum_override"] is True
+
+
+def test_override_flag_changes_nothing_when_the_minimum_is_met(client, discord):
+    po = _petra(client)
+    res = client.post(f"/api/approvals/{po['id']}/decision", json={"decision": "APPROVE", "override_minimum": True}).json()
+    assert res["status"] == "APPROVED" and res["below_minimum_override"] is False

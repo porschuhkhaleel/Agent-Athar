@@ -176,6 +176,15 @@ On **Approve** (or **Edit**, which approves the edited version) the PDF is gener
 | Discord (optional) | the same PDF file posted as a real attachment to `DISCORD_WEBHOOK_URL`, with the document ID, type, total JOD and Amman time | the card shows `Discord: Not configured` or `Failed: <reason>`; the approval and the in-app PDF still complete |
 
 - Nothing is sent while a proposal is pending, on **Reject**, or on a second **Approve** (that returns 409).
+
+### Supplier minimum order
+
+A purchase order whose total is below the supplier's minimum is **not approved** (HTTP 422, code `BELOW_SUPPLIER_MINIMUM`). Nothing is generated or sent, the proposal stays pending, and the block is written to the audit log. The agent's own proposals always meet the minimum, so this only happens when a pharmacist edits quantities down.
+
+- In the card's edit form, a live "Below supplier minimum" warning shows the shortfall, and **Save changes & approve** is disabled.
+- To send it anyway (some distributors accept small orders for a fee), tick **Send below minimum anyway**. The API equivalent is `"override_minimum": true`.
+- An override is recorded in the audit log, shown as an amber badge on the decided card, and printed on the PDF in red: "Supplier minimum … NOT met (short by …)" and "Sent below minimum by pharmacist override".
+- The PDF of an edited proposal also says that the agent's reasoning describes the original proposal, not the edited quantities.
 - Files over 8 MB are not sent to Discord. On Discord HTTP 429 the send waits the requested time and retries once.
 - The webhook URL is a secret: it is never logged or returned by the API.
 - To test your webhook: `python scripts/test_discord.py` sends one labelled sample PDF and prints PASS/FAIL, or "skipped" when no webhook is set.

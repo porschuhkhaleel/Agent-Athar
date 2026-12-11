@@ -18,7 +18,8 @@ async function request(path, { method = 'GET', body } = {}) {
     let detail = res.statusText
     try {
       const data = await res.json()
-      detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail ?? data)
+      detail = typeof data.detail === 'string' ? data.detail
+        : data.detail?.message || JSON.stringify(data.detail ?? data)
     } catch {
       /* keep statusText */
     }
@@ -31,10 +32,11 @@ export const getHealth = () => request('/health')
 export const runAgent = (goal) => request('/api/agent/run', { method: 'POST', body: { goal_text: goal } })
 export const getRuns = (limit = 1) => request(`/api/agent/runs?limit=${limit}`)
 export const getApprovals = () => request('/api/approvals')
-export const decide = (id, decision, editedPayload = null, note = null) =>
+export const decide = (id, decision, editedPayload = null, note = null, overrideMinimum = false) =>
   request(`/api/approvals/${id}/decision`, {
     method: 'POST',
-    body: { decision, ...(editedPayload ? { edited_payload: editedPayload } : {}), ...(note ? { note } : {}) },
+    body: { decision, ...(editedPayload ? { edited_payload: editedPayload } : {}), ...(note ? { note } : {}),
+      ...(overrideMinimum ? { override_minimum: true } : {}) },
   })
 export const getColdChain = () => request('/api/cold-chain/status')
 export const getSensors = (limit = 80) => request(`/api/sensors/latest?limit=${limit}`)

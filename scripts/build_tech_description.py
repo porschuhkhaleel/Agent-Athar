@@ -136,7 +136,7 @@ bullets([
     "expired stock are flagged to a human queue; only clean rows are imported.",
     "**Forecast and bundling.** Monthly burn rate (3-month average, so autumn/winter rises count), 3- vs 6-month trend, days of stock = (on hand + on order) / daily rate. Lines "
     "below lead time + 14 days are reordered to cover lead time + 30 days, bundled per supplier and topped up with the smallest pull-forward needed "
-    "to reach the supplier minimum (50-75 JOD). A planted seasonal spike (nasal spray, winter) is caught at 14 days of cover where a 6-month average would show 17 and wait.",
+    "to reach the supplier minimum (50-75 JOD). A planted seasonal spike (nasal spray, winter) is caught at 14 days of cover where a 6-month average would show 17 and wait. Approval of an order below the minimum is refused unless the pharmacist explicitly overrides it (logged, printed on the PDF).",
     "**Expiry triage.** For each batch expiring within the 6-month horizon, FEFO estimates what will sell in time; the rest is either transferred to the branch "
     "that can sell it (value minus 2 JOD handling) or returned to the supplier if its return window allows (6 months / 3 months / none, at its credit %). "
     "The option preserving more JOD wins; batches with no option are held for a human.",
@@ -147,7 +147,7 @@ bullets([
 
 h("4. Evidence (all reproducible from the README)")
 table(["Check", "Result"], [
-    ["pytest (78 tests)", "All pass: messy JSON shapes (nested, NDJSON, keyed, Arabic) and 3 new sample files, offline goal-text mapping (English + Arabic), PDF delivery in-app + Discord (sent once; none on reject/re-approve; in-app works when Discord fails), live Groq key vs offline parity, parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
+    ["pytest (81 tests)", "All pass: supplier-minimum block and logged override, messy JSON shapes (nested, NDJSON, keyed, Arabic) and 3 new sample files, offline goal-text mapping (English + Arabic), PDF delivery in-app + Discord (sent once; none on reject/re-approve; in-app works when Discord fails), live Groq key vs offline parity, parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
     ["scripts/selfcheck.py", "PASS: seed -> agent -> reject -> approve -> PDF on disk -> DB updated (13 checks)."],
     ["scripts/compliance_check.py", "PASS: every tool produces real DB rows or files; nothing external before Approve; Reject changes nothing; unseen pipe-delimited file flagged row by row."],
     ["Clean checkout", "Fresh clone + new virtualenv: seed, self-check, tests and frontend build all succeed following the README only."],

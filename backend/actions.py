@@ -36,6 +36,31 @@ TYPE_ALIASES = {
 }
 
 
+class BelowMinimumError(Exception):
+    """An order total is under the supplier's minimum and the pharmacist did not override it."""
+
+    def __init__(self, shortfalls: list[dict[str, Any]]):
+        self.shortfalls = shortfalls
+        parts = [f"{s['supplier']} minimum is {jod(s['minimum_jod'])} JOD; this order totals {jod(s['total_jod'])} JOD "
+                 f"(add {jod(s['shortfall_jod'])} JOD of items)" for s in shortfalls]
+        super().__init__("; ".join(parts) + ". Increase the quantities, reject the order, or approve with "
+                         "'send below minimum anyway'.")
+
+
+def minimum_check(conn, lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Per supplier: total vs minimum order. Used before any purchase-order document is generated."""
+    totals: "OrderedDict[str, float]" = OrderedDict()
+    for ln in lines:
+        s = ln.get("supplier") or "Unknown supplier"
+        totals[s] = round(totals.get(s, 0.0) + ln["line_jod"], 2)
+    out = []
+    for s, total in totals.items():
+        minimum = float(_supplier(conn, s)["min_order_jod"] or 50.0)
+        out.append({"supplier": s, "total_jod": total, "minimum_jod": minimum, "met": total >= minimum,
+                    "shortfall_jod": round(max(0.0, minimum - total), 2)})
+    return out
+
+
 class ActionError(ValueError):
     """A proposal payload that cannot be executed safely (bad quantity, unknown batch, ...)."""
 
@@ -227,7 +252,7 @@ def _write_doc(conn, doc_type: str, spec_kwargs: dict[str, Any], approval_id: in
             "total_jod": spec.grand_total_jod}
 
 
-def _execute_purchase_order(conn, approval_id, lines, reasoning, approved_at) -> tuple[list, list]:
+def _execute_purchase_order(conn, approval_id, lines, reasoning, approved_at, override: bool = False) -> tuple[list, list]:
     by_supplier: "OrderedDict[str, list]" = OrderedDict()
     for ln in lines:
         by_supplier.setdefault(ln.get("supplier") or "Unknown supplier", []).append(ln)
@@ -255,7 +280,9 @@ def _execute_purchase_order(conn, approval_id, lines, reasoning, approved_at) ->
             rows=[_row(l["sku"], l.get("name", l["sku"]), "NEW", "-", l["proposed_qty"], l["unit_price_jod"]) for l in group],
             grand_total_label="Bundle total",
             grand_total_jod=total,
-            notes_after_total=[(f"Supplier minimum {jod(minimum)} JOD " + ("met" if met else "NOT met"), met)],
+            notes_after_total=[(f"Supplier minimum {jod(minimum)} JOD met", True)] if met else [
+                (f"Supplier minimum {jod(minimum)} JOD NOT met (short by {jod(minimum - total)} JOD)", False),
+                ("Sent below minimum by pharmacist override: the supplier may refuse it or charge a fee", False)],
             details_title="Supplier terms",
             details=details,
             reasoning=reasoning,
@@ -404,7 +431,7 @@ def _execute_quarantine(conn, approval_id, info, reasoning, approved_at) -> tupl
 # ---------------------------------------------------------------------------
 
 def execute_approved(conn: sqlite3.Connection, approval_id: int, action_type: str, payload: dict[str, Any],
-                     reasoning: str, approved_at: str) -> dict[str, Any]:
+                     reasoning: str, approved_at: str, override_minimum: bool = False) -> dict[str, Any]:
     """Generate documents and apply stock changes inside the caller's transaction.
 
     Raises ActionError for payloads that cannot be executed; the caller rolls back.
@@ -412,7 +439,14 @@ def execute_approved(conn: sqlite3.Connection, approval_id: int, action_type: st
     """
     core = TYPE_ALIASES.get(action_type, action_type)
     if core == "PURCHASE_ORDER":
-        docs, changes = _execute_purchase_order(conn, approval_id, _po_lines(conn, action_type, payload), reasoning, approved_at)
+        lines = _po_lines(conn, action_type, payload)
+        check = minimum_check(conn, lines)
+        short = [c for c in check if not c["met"]]
+        if short and not override_minimum:
+            raise BelowMinimumError(short)  # nothing generated; the caller rolls back and the proposal stays pending
+        docs, changes = _execute_purchase_order(conn, approval_id, lines, reasoning, approved_at, bool(short))
+        return {"documents": docs, "stock_changes": changes, "minimum_check": check,
+                "below_minimum_override": bool(short)}
     elif core == "EXPIRY_TRIAGE":
         docs, changes = _execute_expiry_triage(conn, approval_id, _triage_lines(conn, action_type, payload), reasoning, approved_at)
     elif core == "COLD_CHAIN_QUARANTINE":

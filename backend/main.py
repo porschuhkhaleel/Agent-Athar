@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from backend import config
-from backend.actions import ActionError, dispatch, execute_approved
+from backend.actions import ActionError, BelowMinimumError, dispatch, execute_approved
 from backend.agents import check_iot, patient_reply, run_audit
 from backend.db import connect, db_session, get_state, init_db, set_state
 from backend.ingest import ingest_bytes
@@ -105,6 +105,7 @@ class ApprovalDecisionInput(BaseModel):
     decision: Literal["APPROVE", "EDIT", "REJECT", "approve", "edit", "reject"]
     edited_payload: dict[str, Any] | None = None
     note: str | None = Field(default=None, max_length=500)
+    override_minimum: bool = False  # purchase orders only: approve even if under the supplier minimum (logged)
 
 
 class PatientChatInput(BaseModel):
@@ -472,7 +473,20 @@ def decide_approval(approval_id: int, body: ApprovalDecisionInput) -> dict[str, 
         original = json.loads(row["payload_json"])
         payload = body.edited_payload if decision == "EDIT" else original
         try:
-            executed = execute_approved(conn, approval_id, row["action_type"], payload, row["reasoning"], now)
+            reasoning = row["reasoning"] + (" [Edited by the pharmacist before approval: the reasoning above describes the "
+                                            "agent's original proposal; the table shows the approved quantities.]"
+                                            if decision == "EDIT" else "")
+            executed = execute_approved(conn, approval_id, row["action_type"], payload, reasoning, now,
+                                        override_minimum=body.override_minimum)
+        except BelowMinimumError as exc:
+            conn.execute("ROLLBACK")
+            with db_session(DB_PATH) as c2:
+                _audit(c2, "APPROVAL_BLOCKED_BELOW_MINIMUM", {"approval_id": approval_id, "decision": decision,
+                                                             "shortfalls": exc.shortfalls})
+            raise HTTPException(status_code=422, detail={
+                "code": "BELOW_SUPPLIER_MINIMUM",
+                "message": f"Not approved: {exc} Proposal #{approval_id} is still pending; nothing was generated or sent.",
+                "shortfalls": exc.shortfalls})
         except ActionError as exc:
             conn.execute("ROLLBACK")
             raise HTTPException(status_code=422, detail=f"Cannot execute proposal #{approval_id}: {exc}. It is still pending.")
@@ -488,6 +502,8 @@ def decide_approval(approval_id: int, body: ApprovalDecisionInput) -> dict[str, 
             "approval_id": approval_id, "action_type": row["action_type"], "decision": decision,
             "original_payload": original if decision == "EDIT" else None,
             "documents": [d["doc_id"] for d in executed["documents"]], "stock_changes": executed["stock_changes"],
+            "below_minimum_override": executed.get("below_minimum_override", False),
+            "minimum_check": executed.get("minimum_check"), "note": body.note,
         })
         conn.execute("COMMIT")
     except HTTPException:

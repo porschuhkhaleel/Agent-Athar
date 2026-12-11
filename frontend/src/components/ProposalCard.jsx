@@ -113,14 +113,22 @@ export default function ProposalCard({ row, onDone }) {
   const [edits, setEdits] = useState({})
   const [busy, setBusy] = useState(null)
   const [err, setErr] = useState(null)
+  const [override, setOverride] = useState(false)
   const result = row.result
+  // Purchase orders: live check of the (edited) total against the supplier minimum. The server enforces the same rule.
+  const po = row.action_type === 'PURCHASE_ORDER' && row.payload?.items
+  const draft = po ? buildEdited(row, editing ? edits : {}) : null
+  const minimum = po ? Number(row.payload.min_order_jod || 50) : 0
+  const below = po && pending && draft.bundle_total_jod < minimum
 
   async function send(decision) {
     setBusy(decision); setErr(null)
     try {
+      const useOverride = decision !== 'REJECT' && below && override
       await decide(row.id, decision, decision === 'EDIT' ? buildEdited(row, edits) : null,
-        decision === 'EDIT' ? 'Edited by pharmacist before approval' : null)
-      setEditing(false)
+        decision === 'EDIT' ? 'Edited by pharmacist before approval' + (useOverride ? '; sent below supplier minimum' : '') : null,
+        useOverride)
+      setEditing(false); setOverride(false)
       onDone?.()
     } catch (e) {
       setErr(e.message)
@@ -198,20 +206,35 @@ export default function ProposalCard({ row, onDone }) {
         <p className="leading-relaxed">{row.reasoning}</p>
       </div>
 
+      {below && (
+        <div className="mx-5 mt-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">
+          <p className="flex items-center gap-1.5 font-semibold"><Icon name="flag" /> Below supplier minimum</p>
+          <p className="mt-1">
+            {row.payload.supplier} needs at least {jod(minimum)}; this order is {jod(draft.bundle_total_jod)}{' '}
+            (short by {jod(minimum - draft.bundle_total_jod)}). The supplier may refuse it or charge a fee.
+          </p>
+          <label className="mt-2 flex items-center gap-2 font-medium">
+            <input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} className="h-4 w-4 accent-amber-700" />
+            Send below minimum anyway (recorded in the audit log and on the PDF)
+          </label>
+        </div>
+      )}
+
       {err && <p className="mx-5 mt-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">{err}</p>}
 
       {pending ? (
         <div className="flex flex-wrap gap-2 px-5 py-4">
           {editing ? (
             <>
-              <button className={btn.primary} disabled={!!busy} onClick={() => send('EDIT')}>
+              <button className={btn.primary} disabled={!!busy || (below && !override)} onClick={() => send('EDIT')}
+                title={below && !override ? 'Below the supplier minimum: tick "Send below minimum anyway" or raise the quantities' : undefined}>
                 <Icon name="check" /> {busy === 'EDIT' ? 'Saving...' : 'Save changes & approve'}
               </button>
-              <button className={btn.outline} disabled={!!busy} onClick={() => { setEditing(false); setEdits({}) }}>Cancel</button>
+              <button className={btn.outline} disabled={!!busy} onClick={() => { setEditing(false); setEdits({}); setOverride(false) }}>Cancel</button>
             </>
           ) : (
             <>
-              <button className={btn.primary} disabled={!!busy} onClick={() => send('APPROVE')}>
+              <button className={btn.primary} disabled={!!busy || (below && !override)} onClick={() => send('APPROVE')}>
                 <Icon name="check" /> {busy === 'APPROVE' ? 'Approving...' : 'Approve'}
               </button>
               <button className={btn.secondary} disabled={!!busy || d.lines.length === 0} onClick={() => setEditing(true)}>Edit</button>
@@ -225,7 +248,10 @@ export default function ProposalCard({ row, onDone }) {
         <div className="mx-5 my-4 rounded-xl border border-slate-200 px-4 py-3 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             {row.status === 'APPROVED'
-              ? <Badge tone="green" icon="check">Approved{result?.edited ? ' (edited)' : ''}</Badge>
+              ? <>
+                  <Badge tone="green" icon="check">Approved{result?.edited ? ' (edited)' : ''}</Badge>
+                  {result?.below_minimum_override && <Badge tone="amber" icon="flag">Sent below supplier minimum (override)</Badge>}
+                </>
               : <Badge tone="gray" icon="x">{row.status === 'REJECTED' ? 'Rejected' : row.status}</Badge>}
             <span className="text-slate-500">{fmtTime(row.decided_at)}</span>
           </div>
