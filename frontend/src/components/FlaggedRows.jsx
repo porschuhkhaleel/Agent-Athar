@@ -61,6 +61,7 @@ export default function FlaggedRows({ refreshKey, onChange }) {
             last.status === 'UNREADABLE' ? `could not be read (${last.error}).` :
               <>{last.rows_total} rows · <span className="text-emerald-700">{last.rows_clean} clean (imported)</span> ·{' '}
                 <span className="text-amber-800">{last.rows_flagged} flagged</span>
+                {last.rows_no_batch ? <span className="text-amber-800"> · {last.rows_no_batch} imported without a batch number (marked NO-BATCH)</span> : ''}
                 {last.ignored_columns?.length ? ` · ignored columns: ${last.ignored_columns.join(', ')}` : ''}
                 {last.location ? ` · branch ${last.location}` : ''}. Run the agent to plan on the new data.</>}
         </div>

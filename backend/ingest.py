@@ -53,6 +53,7 @@ ARABIC_MONTHS = {"يناير": 1, "كانون الثاني": 1, "فبراير": 
 SITE_RE = re.compile(r"^(?:br|branch|site)[\s\-_]*0*(\d{1,2})$", re.I)
 WAREHOUSE_RE = re.compile(r"^(?:wh|warehouse|main[\s\-_]*warehouse)(?:[\s\-_]*main)?$", re.I)
 KNOWN_SITES = {"WH-MAIN", "BR-1", "BR-2"}
+NO_BATCH = "NO-BATCH"  # marker for rows imported without a batch number in the source file
 MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
@@ -438,8 +439,6 @@ def _check_row(raw: dict[str, Any], products: dict, old_codes: dict, file_site: 
         reasons.append(f"unknown location '{site}'")
 
     batch = str(get("batch") or "").strip()
-    if not batch:
-        reasons.append("missing batch number (needed to trace the batch for expiry, transfers and quarantine)")
 
     exp, why = parse_date(get("expiry")) if "expiry" in mapping else (None, None)
     if why:
@@ -460,7 +459,13 @@ def _check_row(raw: dict[str, Any], products: dict, old_codes: dict, file_site: 
         pass
     elif not sku and not reasons:
         reasons.append("no usable SKU")
-    return reasons, {"sku": sku, "batch": batch, "location": site, "expiry": exp, "quantity": qty, "price": price}
+    no_batch = not batch
+    if no_batch:
+        # Imported under a visible marker, never an invented batch number. The expiry date is part of the marker so
+        # two batchless deliveries with different expiry dates stay separate rows (FEFO and expiry triage still work).
+        batch = f"{NO_BATCH}-{exp:%Y%m%d}" if exp else NO_BATCH
+    return reasons, {"sku": sku, "batch": batch, "location": site, "expiry": exp, "quantity": qty, "price": price,
+                     "no_batch": no_batch}
 
 
 def _finish(conn: sqlite3.Connection, name: str, sha: str, now: str, records: list, clean_rows: dict, flagged: int,
@@ -485,6 +490,7 @@ def _finish(conn: sqlite3.Connection, name: str, sha: str, now: str, records: li
         (name, sha, file_site, len(records), len(clean_rows), flagged, ", ".join(ignored), now))
     return {"file": name, "status": "AUDITED", "location": file_site, "rows_total": len(records),
             "rows_clean": len(clean_rows), "rows_flagged": flagged, "ignored_columns": ignored,
+            "rows_no_batch": sum(1 for c in clean_rows.values() if c.get("no_batch")),
             "columns_used": {k: v for k, v in mapping.items()}}
 
 

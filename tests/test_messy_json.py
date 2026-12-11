@@ -62,3 +62,16 @@ def test_other_json_shapes_never_crash(client, name, content, clean, flagged):
     res = _upload(client, name, content)
     assert (res["rows_clean"], res["rows_flagged"]) == (clean, flagged)
     assert all(r for r in _reasons(client, name).values())  # every flag has a reason
+
+
+def test_rows_without_batch_are_imported_under_a_visible_marker(client):
+    doc = {"items": [
+        {"sku": "SKU-105", "expiry": "2028-03-31", "qty": 6},                 # no batch field at all
+        {"sku": "SKU-105", "lot": "", "expiry": "2028-09-30", "qty": 4},      # blank batch, other expiry
+        {"sku": "SKU-105", "lot": "", "expiry": "2028-09-30", "qty": 9},      # same marker, different qty: conflict
+    ]}
+    res = _upload(client, "nobatch_BR2.json", json.dumps(doc))
+    assert (res["rows_clean"], res["rows_flagged"], res["rows_no_batch"]) == (1, 2, 1)
+    rows = [r for r in client.get("/api/inventory").json() if r["sku"] == "SKU-105" and r["batch"].startswith("NO-BATCH")]
+    assert [(r["batch"], r["location"], r["quantity"]) for r in rows] == [("NO-BATCH-20280331", "BR-2", 6)]
+    assert "cannot tell which is right" in " ".join(_reasons(client, "nobatch_BR2.json").values())

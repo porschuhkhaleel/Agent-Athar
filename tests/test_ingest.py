@@ -82,8 +82,8 @@ def test_pipe_delimited_file_with_junk_row(client):
 
 
 @pytest.mark.parametrize("name,total,clean,expected", [
-    ("wh_main_stocktake_ar.csv", 13, 3, ["blank quantity", "quantity 'خمسة' is not a number", "with a different quantity",
-                                         "unknown SKU code 'SKU-1O8'", "missing batch number", "ambiguous date",
+    ("wh_main_stocktake_ar.csv", 13, 4, ["blank quantity", "quantity 'خمسة' is not a number", "with a different quantity",
+                                         "unknown SKU code 'SKU-1O8'", "ambiguous date",
                                          "negative quantity", "missing SKU code", "unknown location 'BR-9'"]),
     ("br1_delivery_note.tsv", 11, 4, ["unrecognised date format '1st of June 2028'", "unknown quantity unit 'dozen'",
                                       "not a whole number", "missing SKU code", "more values than the header", "already expired"]),
