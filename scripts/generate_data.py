@@ -13,6 +13,7 @@ Writes:
   data/raw/inventory.csv             90 rows: 30 SKUs x 3 sites, clean
   data/raw/branch1_raw_export.csv    12 messy rows from BR-1 (planted problems)
   data/raw/branch2_raw_export.json   12 messy entries from BR-2 (planted problems)
+  data/raw/<3 extra messy files>     copied from data/samples/ (Arabic stocktake, tab-separated delivery note, nested POS dump)
 Usage:  python scripts/generate_data.py [--date YYYY-MM-DD]
 """
 from __future__ import annotations
@@ -29,6 +30,8 @@ BASE = Path(__file__).resolve().parent.parent
 WAREHOUSE = "WH-MAIN"
 BRANCHES = ["BR-1", "BR-2"]
 SITES = [WAREHOUSE] + BRANCHES
+# Hand-written messy files (different shapes from the planted ones); copied into data/raw on every reset.
+EXTRA_RAW_SAMPLES = ["wh_main_stocktake_ar.csv", "br1_delivery_note.tsv", "br2_pos_dump.json"]
 SITE_FACTOR = {"BR-1": 1.0, "BR-2": 0.54}  # ~65% / ~35% of sales
 
 SUPPLIERS = [
@@ -126,7 +129,11 @@ def generate(today: date) -> dict[str, int]:
     seed_dir, raw_dir = BASE / "data" / "seed", BASE / "data" / "raw"
     seed_dir.mkdir(parents=True, exist_ok=True)
     raw_dir.mkdir(parents=True, exist_ok=True)
-    stale = _archive_stale(raw_dir, {"inventory.csv", "branch1_raw_export.csv", "branch2_raw_export.json"}, today)
+    stale = _archive_stale(raw_dir, {"inventory.csv", "branch1_raw_export.csv", "branch2_raw_export.json", *EXTRA_RAW_SAMPLES}, today)
+    for name in EXTRA_RAW_SAMPLES:
+        src = BASE / "data" / "samples" / name
+        if src.is_file():
+            (raw_dir / name).write_bytes(src.read_bytes())
 
     products = [{"sku": s, "name": n, "storage_zone": z, "unit_price_jod": p, "supplier": sup,
                  "old_codes": OLD_CODES.get(s, "")} for s, n, z, p, sup, _ in PRODUCTS]

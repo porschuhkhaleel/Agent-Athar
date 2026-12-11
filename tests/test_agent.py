@@ -179,3 +179,25 @@ def test_real_key_gives_the_same_proposals_as_offline(client, monkeypatch):
     assert run["mode_detail"].startswith("LLM mode (groq/")
     assert key not in json.dumps(run) and key not in client.get("/health").text
     assert proposal_signature(client) == offline
+
+
+@pytest.mark.parametrize("goal,tools,intent", [
+    ("Which medicines are running low at branch 1?", ["audit_inventory_files", "build_purchase_orders"], "stock"),
+    ("What is about to go bad?", ["audit_inventory_files", "triage_expiry"], "expiry"),
+    ("Did the cold room break overnight?", ["audit_inventory_files", "check_cold_chain"], "cold"),
+    ("How fast are we selling paracetamol?", ["audit_inventory_files", "forecast_demand"], "forecast"),
+    ("Check the new delivery sheet", ["audit_inventory_files"], "audit"),
+    ("تحقق من مستوى المخزون في الفرع 2", ["audit_inventory_files", "build_purchase_orders"], "stock"),
+    ("ما الأصناف التي ستنتهي صلاحيتها قريباً؟", ["audit_inventory_files", "triage_expiry"], "expiry"),
+])
+def test_offline_custom_goal_text_picks_the_tools(client, goal, tools, intent):
+    run = client.post("/api/agent/run", json={"goal_text": goal}).json()
+    assert run["mode"] == "offline" and tools_run(run) == tools
+    plan = run["trace"][0]["message"]
+    assert plan.startswith("Offline mode: matched these intents: ") and intent in plan and "keywords" in plan
+
+
+def test_offline_unmatched_goal_runs_the_composite_and_says_so(client):
+    run = client.post("/api/agent/run", json={"goal_text": "Please help with the pharmacy today"}).json()
+    assert tools_run(run) == ["audit_inventory_files", "build_purchase_orders", "triage_expiry", "check_cold_chain"]
+    assert "no intent matched the goal text, so the full composite goal was run" in run["trace"][0]["message"]

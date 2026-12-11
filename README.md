@@ -87,10 +87,13 @@ Start from a clean state: click **Reset demo** in the top bar, or run `python sc
        - Vitamin D3 drops at BR-2: transfer to BR-1, because the supplier takes no returns.
        - Zinc cream at BR-1: return to the supplier for full credit.
        - Folic acid at the warehouse WH-MAIN: transfer what BR-1 can sell and return the rest.
-   - **Data audit:** 13 rows flagged for a human, from the two 12-row messy branch files.
+   - **Data audit:** 39 rows flagged for a human, from 5 messy files (the two 12-row planted branch files and 3 extra files of other shapes).
      - `branch1_raw_export.csv` (7 flagged): blank quantity, missing expiry, conflicting duplicate, a changed product code, an unknown SKU, and an ambiguous date `03/04/YYYY`.
      - `branch2_raw_export.json` (6 flagged): a null quantity, a missing expiry key, the impossible date 31/02, an unknown pack unit "cartons", an already-expired batch, and a negative quantity. Rows such as "30 boxes" and "Dec 22, 2027" are understood and imported.
      - `inventory.csv`: 90 clean rows (30 SKUs × WH-MAIN, BR-1, BR-2), imported with 0 flags.
+     - `wh_main_stocktake_ar.csv` (3 clean, 10 flagged): Arabic headers, site names, digits, units ("٢٤ علبة") and month names ("15 أيار 2028"). Flags: blank, text and negative quantities; a conflicting duplicate; a mistyped code; a missing batch; an ambiguous date; a blank SKU; an unknown branch.
+     - `br1_delivery_note.tsv` (4 clean, 7 flagged): tab-separated, other headers, extra columns; "2028-05", "Mar 2028", "15.08.2028" and "1,200" are understood. Flags: "1st of June 2028", "2 dozen", "12.5", a blank SKU, an extra value, an expired batch and a TOTAL line.
+     - `br2_pos_dump.json` (3 clean, 9 flagged): records nested under `data.records`, camelCase keys, a nested product object, unknown fields. Flags: 30 February, an Excel serial date, "ten", null quantity, a missing expiry key, an exact duplicate, an unknown branch, a name that contradicts the SKU, and a non-record line.
 2. **Approve a purchase order.** Click **Approve** on the Petra MedTrade order.
    - The card moves to "Recent decisions" with status **Approved**, the Amman time, and a link **PO-2026-0001.pdf**.
    - The file is at `outputs/pdfs/PO-2026-0001.pdf`.
@@ -137,7 +140,11 @@ How the parser handles a file:
 
 Clean rows are imported; flagged rows go to the human queue. Then run the agent to plan on the new data.
 
-Two practice files that differ from the planted ones are in `data/samples/`. The same file is audited only once, recognised by its content hash.
+Practice files with shapes different from the planted ones are in `data/samples/` (5 files; the 3 newest are also copied into `data/raw/` on every reset). The same file is audited only once, recognised by its content hash.
+
+JSON exports are read whatever their layout: the list of items may be at the top level or nested (e.g. `{"export": {"items": [...]}}`), one object per line, or an object keyed by SKU. Key names may differ from record to record (`code` / `item_id` / `skuCode` / `رمز الصنف`), nested objects are read, unknown fields are listed as ignored, and a record that cannot be parsed is flagged with a reason. The file is never rejected as a whole unless it contains no item records at all, and even then the reason is shown.
+
+**Rows without a batch number are flagged, not imported.** Expiry triage, transfers and quarantine all work per batch, so inventing one would be guessing.
 
 ## 5. LLM mode vs Offline mode
 
@@ -233,6 +240,6 @@ backend/   FastAPI app (main.py), agent loop (planner.py), tools (tools.py), fil
 frontend/  React + Vite + Tailwind dashboard
 hardware/  Arduino sketch (DHT11 + buzzer)
 scripts/   seed.py, selfcheck.py, ingest_file.py, generate_data.py (synthetic data, seed 42)
-data/samples/  two extra messy files for rehearsing the unseen-file screening
+data/samples/  5 extra messy files (CSV, TSV, JSON, Arabic) for rehearsing the unseen-file screening
 tests/     pytest suite
 ```

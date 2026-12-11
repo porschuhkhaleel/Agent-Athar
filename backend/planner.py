@@ -26,22 +26,32 @@ CAPABILITIES = ("I can help with pharmacy supply only: auditing inventory files,
                 "near-expiry stock (transfer or supplier return), and fridge/room storage temperature.")
 
 INTENTS: dict[str, dict[str, Any]] = {
+    # English words match at a word start ("expir" matches "expires"); Arabic words match anywhere (prefixes like ال/و/ب).
     "audit": {"tools": ["audit_inventory_files"],
-              "words": ["audit", "file", "files", "import", "upload", "flagged", "data quality", "export", "reconcile",
-                        "تدقيق", "ملف", "ملفات", "بيانات"]},
+              "words": ["audit", "file", "files", "import", "upload", "flagged", "data quality", "data", "export", "reconcile",
+                        "sheet", "spreadsheet", "csv", "json", "delivery note", "delivery sheet", "stocktake", "stock take",
+                        "stock count", "clean up", "cleanup", "records", "validate",
+                        "تدقيق", "دقق", "ملف", "ملفات", "بيانات", "جرد", "الجرد", "كشف", "سجلات"]},
     "forecast": {"tools": ["audit_inventory_files", "forecast_demand"],
                  "words": ["forecast", "demand", "burn rate", "trend", "days of stock", "how long will", "consumption",
-                           "توقع", "التوقعات", "استهلاك", "معدل"]},
+                           "sales", "selling", "sell", "how fast", "velocity", "usage", "predict", "projection",
+                           "توقع", "التوقعات", "استهلاك", "معدل", "مبيعات", "المبيعات", "نبيع", "الطلب على"]},
     "stock": {"tools": ["audit_inventory_files", "build_purchase_orders"],
               "words": ["stockout", "stock-out", "stock out", "out of stock", "reorder", "re-order", "order", "purchase", "supplier",
-                        "bundle", "low stock", "run out", "running out", "replenish", "restock",
-                        "نفاد", "نقص", "طلب", "طلبية", "مورد", "شراء", "الطلب"]},
+                        "bundle", "low stock", "run out", "running out", "replenish", "restock", "running low", "run low",
+                        "shortage", "short of", "buy", "stock level", "stock levels", "check stock", "stock check",
+                        "need more", "refill", "top up", "procure",
+                        "نفاد", "ينفد", "نقص", "طلب", "طلبية", "مورد", "شراء", "نشتري", "الطلب", "مستوى المخزون", "المخزون",
+                        "تعبئة"]},
     "expiry": {"tools": ["audit_inventory_files", "triage_expiry"],
-               "words": ["expir", "near-expiry", "short-dated", "waste", "write-off", "write off", "transfer", "return",
-                         "انتهاء", "صلاحي", "تنتهي", "ينتهي", "منتهي", "هدر", "إرجاع", "ارجاع", "نقل"]},
+               "words": ["expir", "near-expiry", "short-dated", "short dated", "waste", "wasted", "write-off", "write off",
+                         "transfer", "return", "go bad", "going bad", "goes bad", "shelf life", "use by", "best before",
+                         "spoil", "obsolete", "dated stock",
+                         "انتهاء", "صلاحي", "تنتهي", "ستنتهي", "ينتهي", "منتهي", "هدر", "إرجاع", "ارجاع", "نقل", "تالف"]},
     "cold": {"tools": ["audit_inventory_files", "check_cold_chain"],
-             "words": ["fridge", "refrigerat", "cold chain", "cold-chain", "temperature", "cooling", "sensor", "storage",
-                       "freezer", "insulin storage", "ثلاجة", "الثلاجة", "حرارة", "الحرارة", "تبريد", "تخزين"]},
+             "words": ["fridge", "refrigerat", "cold chain", "cold-chain", "cold room", "cold", "temperature", "temp", "cooling",
+                       "sensor", "storage", "freezer", "insulin storage", "humidity", "breach", "alarm", "power cut",
+                       "ثلاجة", "الثلاجة", "حرارة", "الحرارة", "تبريد", "التبريد", "تخزين", "برودة", "حساس", "انقطاع الكهرباء"]},
 }
 TOOL_ORDER = ["audit_inventory_files", "forecast_demand", "build_purchase_orders", "triage_expiry", "check_cold_chain"]
 
@@ -86,7 +96,7 @@ def parse_params(goal: str) -> dict[str, Any]:
         m = re.search(r"(\d{1,2})\s*(?:months?|شهر|أشهر|اشهر)", g)
         if m and 1 <= int(m.group(1)) <= 12:
             params["days"] = int(m.group(1)) * 30
-    if "fridge" in g or "ثلاج" in goal:
+    if "fridge" in g or "cold room" in g or "ثلاج" in goal:
         params["zone"] = "fridge"
     elif re.search(r"\broom\b", g):
         params["zone"] = "room"
@@ -98,14 +108,35 @@ def _fold(text: str) -> str:
     return text.lower().translate(str.maketrans("أإآةى", "اااهي"))
 
 
-def offline_plan(goal: str) -> tuple[list[str], list[str], str]:
-    """Return (intents matched, tools in order, note)."""
+def _hits(goal: str, words: list[str]) -> list[str]:
     g = _fold(goal)
-    matched = [name for name, spec in INTENTS.items() if any(_fold(w) in g for w in spec["words"])]
-    note = ""
-    if not matched:
+    out = []
+    for w in words:
+        fw = _fold(w)
+        if fw.isascii():
+            if re.search(r"(?<![a-z0-9])" + re.escape(fw), g):
+                out.append(w)
+        elif fw in g:
+            out.append(w)
+    return out
+
+
+def match_intents(goal: str) -> dict[str, list[str]]:
+    """Intent -> the keywords from the goal that matched it (English or Arabic)."""
+    return {name: h for name, spec in INTENTS.items() if (h := _hits(goal, spec["words"]))}
+
+
+def offline_plan(goal: str) -> tuple[list[str], list[str], str]:
+    """Return (intents, tools in order, explanation for the trace)."""
+    hits = match_intents(goal)
+    if hits:
+        matched = list(hits)
+        note = "Offline mode: matched these intents: " + ", ".join(
+            f"{n} (keywords: {', '.join(repr(w) for w in hits[n][:3])})" for n in matched) + "."
+    else:
         matched = ["stock", "expiry", "cold"]
-        note = "No specific intent matched, so the full composite goal was run (stockouts, expiry, cold chain)."
+        note = ("Offline mode: no intent matched the goal text, so the full composite goal was run "
+                "(stockouts, expiry, cold chain).")
     tools = {t for name in matched for t in INTENTS[name]["tools"]}
     return matched, [t for t in TOOL_ORDER if t in tools], note
 
@@ -239,8 +270,8 @@ def run_agent(db_path: str, goal_text: str | None = None, trigger_type: str = "g
                 mode = "llm_fallback" if any(s.get("decided_by") == "llm" for s in trace) else "offline"
                 detail = f"{status['label']} failed ({exc}); continued in Offline deterministic mode"
                 trace.append({"step": len(trace) + 1, "kind": "fallback", "decided_by": "planner",
-                              "message": f"LLM unavailable: {exc}. Offline mode: matched these intents: {', '.join(intents)}. "
-                                         f"Running remaining tools: {', '.join(remaining) or 'none'}." + (f" {note}" if note else "")})
+                              "message": f"LLM unavailable: {exc}. {note} "
+                                         f"Running remaining tools: {', '.join(remaining) or 'none'}."})
                 for t in remaining:
                     _exec(conn, t, _args_for(t, params), "offline", trace, proposals)
                 summary = ""
@@ -256,8 +287,8 @@ def run_agent(db_path: str, goal_text: str | None = None, trigger_type: str = "g
                     detail = f"{status['label']}; coverage check ran {len(missing)} tool(s)"
         else:
             trace.append({"step": 1, "kind": "plan", "decided_by": "offline",
-                          "message": f"Offline mode: matched these intents: {', '.join(intents)}. Plan: {' -> '.join(plan)}."
-                                     + (f" Parameters from goal: {params}." if params else "") + (f" {note}" if note else "")})
+                          "message": f"{note} Plan: {' -> '.join(plan)}."
+                                     + (f" Parameters from goal: {params}." if params else "")})
             for t in plan:
                 _exec(conn, t, _args_for(t, params), "offline", trace, proposals)
 

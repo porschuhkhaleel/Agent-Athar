@@ -26,7 +26,7 @@ python -m pytest -q tests
 - Reset now clears that table. The patient chat is disabled by default.
 
 **3. Mocked tools.** All 5 agent tools are real functions in `backend/tools.py`. Each run changed real DB rows:
-- `audit_inventory_files`: +101 inventory rows, +13 flagged rows (re-run Dec 11 on the proposal-aligned data).
+- `audit_inventory_files`: +111 inventory rows, +39 flagged rows (re-run Dec 11 with the 3 extra messy files in data/raw).
 - `build_purchase_orders`: +3 proposals.
 - `triage_expiry`: +3 proposals.
 - `check_cold_chain`: +1 alarm, +1 proposal.

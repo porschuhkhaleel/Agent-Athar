@@ -147,11 +147,11 @@ bullets([
 
 h("4. Evidence (all reproducible from the README)")
 table(["Check", "Result"], [
-    ["pytest (60 tests)", "All pass: PDF delivery in-app + Discord (sent once; none on reject/re-approve; in-app works when Discord fails), live Groq key vs offline parity, parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
+    ["pytest (77 tests)", "All pass: messy JSON shapes (nested, NDJSON, keyed, Arabic) and 3 new sample files, offline goal-text mapping (English + Arabic), PDF delivery in-app + Discord (sent once; none on reject/re-approve; in-app works when Discord fails), live Groq key vs offline parity, parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
     ["scripts/selfcheck.py", "PASS: seed -> agent -> reject -> approve -> PDF on disk -> DB updated (13 checks)."],
     ["scripts/compliance_check.py", "PASS: every tool produces real DB rows or files; nothing external before Approve; Reject changes nothing; unseen pipe-delimited file flagged row by row."],
     ["Clean checkout", "Fresh clone + new virtualenv: seed, self-check, tests and frontend build all succeed following the README only."],
-    ["Planted demo data", "Composite goal: 3 purchase orders (each >= supplier minimum), 3 expiry-triage proposals, 13 flagged rows from two 12-row messy files; 90-row clean inventory imported with 0 flags."],
+    ["Planted demo data", "Composite goal: 3 purchase orders (each >= supplier minimum), 3 expiry-triage proposals, 39 flagged rows from 5 messy files (2 planted 12-row files plus Arabic CSV, TSV and nested JSON); 90-row clean inventory imported with 0 flags."],
 ], (45, 135))
 
 h("5. Data source statement")

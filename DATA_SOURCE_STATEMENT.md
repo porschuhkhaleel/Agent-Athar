@@ -10,7 +10,7 @@
 | Sites | A central warehouse `WH-MAIN` and two branches: `BR-1` (high demand, about 65% of sales) and `BR-2` (slower, about 35%) | Fictional sites, as in the Phase 1 proposal. The warehouse holds stock but makes no retail sales. |
 | Sales history | `sales_history.csv`: 720 rows, 6 months × 2 dated rows a month (1st and 16th) for 30 SKUs × 2 branches | Seeded random numbers around a base demand with a trend and an autumn/winter rise for a few items, anchored to the current date. The forecast adds them up by month. |
 | Inventory exports | `inventory.csv` (90 clean rows: 30 SKUs × 3 sites), `branch1_raw_export.csv` (12 messy rows), `branch2_raw_export.json` (12 messy entries) in `data/raw/` | Generated from the catalogue. Problems such as blank quantity, ambiguous dates, unknown SKUs and duplicates are **planted on purpose** to test the file audit. |
-| Practice files | `data/samples/*.csv / *.json` | Hand-written synthetic files with different formats, for rehearsing the unseen-file test. |
+| Practice files | `data/samples/` (5 files: CSV, TSV, JSON; one with Arabic headers and values) | Hand-written synthetic files with different formats and planted problems, for rehearsing the unseen-file test. The 3 newest are also copied into `data/raw/` on every reset. Product names are the generic catalogue names; no people are named. |
 | Sensor readings | Fridge and room temperatures | Simulator (`SENSOR_MODE=simulated`), clearly labelled "Simulator" in the dashboard. Optional live readings from an Arduino DHT11 in serial mode. |
 
 ## Personal data

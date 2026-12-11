@@ -79,3 +79,22 @@ def test_pipe_delimited_file_with_junk_row(client):
                ",,,,,,\n")
     res = client.post("/api/ingest/upload", json={"filename": "pipe_export.txt", "content": content}).json()
     assert res["rows_clean"] == 1 and res["rows_flagged"] == 1
+
+
+@pytest.mark.parametrize("name,total,clean,expected", [
+    ("wh_main_stocktake_ar.csv", 13, 3, ["blank quantity", "quantity 'خمسة' is not a number", "with a different quantity",
+                                         "unknown SKU code 'SKU-1O8'", "missing batch number", "ambiguous date",
+                                         "negative quantity", "missing SKU code", "unknown location 'BR-9'"]),
+    ("br1_delivery_note.tsv", 11, 4, ["unrecognised date format '1st of June 2028'", "unknown quantity unit 'dozen'",
+                                      "not a whole number", "missing SKU code", "more values than the header", "already expired"]),
+    ("br2_pos_dump.json", 12, 3, ["invalid calendar date '2028-02-30'", "unrecognised date format '47000'",
+                                  "quantity 'ten' is not a number", "blank quantity", "missing expiry date", "exact duplicate",
+                                  "unknown location 'BR-9'", "in the catalog but the file says", "not an item record"]),
+])
+def test_new_sample_shapes_import_valid_rows_and_flag_the_rest(client, name, total, clean, expected):
+    content = (SAMPLES / name).read_text(encoding="utf-8")
+    res = client.post("/api/ingest/upload", json={"filename": name, "content": content}).json()
+    assert (res["status"], res["rows_total"], res["rows_clean"], res["rows_flagged"]) == ("AUDITED", total, clean, total - clean)
+    reasons = " | ".join(f["reasons"] for f in client.get("/api/flagged-rows").json() if f["file_name"] == name)
+    for e in expected:
+        assert e in reasons, e

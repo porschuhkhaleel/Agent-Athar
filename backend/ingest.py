@@ -20,20 +20,36 @@ import sqlite3
 from typing import Any
 
 HEADER_ALIASES = {
-    "sku": ["sku", "item code", "code", "product code", "item no", "item number", "article", "sku code"],
+    "sku": ["sku", "item code", "code", "product code", "item no", "item number", "article", "sku code",
+            "item id", "product id", "sku id", "article no", "article number", "item sku", "product sku", "ref", "item ref",
+            "رمز الصنف", "كود الصنف", "رمز المنتج", "كود", "الرمز", "رقم الصنف"],
     "name": ["name", "description", "product", "product name", "item name", "item", "item description",
-             "drug", "drug name", "drug label", "medicine", "product description"],
-    "batch": ["batch", "batch no", "batch number", "lot", "lot no", "lot number", "batch lot"],
+             "drug", "drug name", "drug label", "medicine", "product description", "title", "product title", "trade name",
+             "اسم الصنف", "الصنف", "اسم المنتج", "الاسم", "اسم الدواء", "الوصف"],
+    "batch": ["batch", "batch no", "batch number", "lot", "lot no", "lot number", "batch lot", "batch id", "lot id",
+              "batch code", "lot code", "رقم التشغيلة", "التشغيلة", "رقم الدفعة", "الدفعة", "اللوط"],
     "expiry": ["expiry", "exp", "exp date", "expiry date", "expiration", "expiration date", "best before", "expires",
-               "use by", "use before", "exp dt", "expiry dt"],
+               "use by", "use before", "exp dt", "expiry dt", "expires on", "valid until", "expiry on", "exp on",
+               "تاريخ الانتهاء", "تاريخ انتهاء الصلاحية", "الانتهاء", "الصلاحية", "ينتهي في"],
     "quantity": ["qty", "quantity", "qty on hand", "on hand", "stock", "units", "balance", "stock qty", "count",
-                 "packs", "boxes", "pack qty", "units on hand", "qty packs"],
+                 "packs", "boxes", "pack qty", "units on hand", "qty packs", "quantity on hand", "on hand qty",
+                 "stock on hand", "soh", "available", "in stock", "qty available", "current stock",
+                 "الكمية", "الكمية المتوفرة", "المخزون", "الرصيد", "العدد"],
     "price": ["price", "unit price", "unit cost", "cost", "price jod", "unit price jod", "price per unit",
-              "cost pack", "cost per pack", "pack cost", "pack price"],
-    "location": ["branch", "site", "location", "store", "branch code", "pharmacy"],
+              "cost pack", "cost per pack", "pack cost", "pack price", "unit price jd", "price jd",
+              "السعر", "سعر الوحدة", "التكلفة"],
+    "location": ["branch", "site", "location", "store", "branch code", "pharmacy", "branch id", "site code",
+                 "store id", "location code", "الفرع", "الموقع", "المستودع"],
 }
 _ALIAS_LOOKUP = {alias: field for field, aliases in HEADER_ALIASES.items() for alias in aliases}
-COUNT_UNITS = {"", "box", "boxes", "pcs", "pc", "piece", "pieces", "unit", "units", "pack", "packs", "ea", "each"}
+COUNT_UNITS = {"", "box", "boxes", "pcs", "pc", "piece", "pieces", "unit", "units", "pack", "packs", "ea", "each",
+               "علبة", "علب", "عبوة", "عبوات", "حبة", "قطعة", "قطع", "وحدة", "وحدات"}
+ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+ARABIC_MONTHS = {"يناير": 1, "كانون الثاني": 1, "فبراير": 2, "شباط": 2, "مارس": 3, "آذار": 3, "اذار": 3, "أبريل": 4,
+                 "ابريل": 4, "نيسان": 4, "مايو": 5, "أيار": 5, "ايار": 5, "يونيو": 6, "حزيران": 6, "يوليو": 7, "تموز": 7,
+                 "أغسطس": 8, "اغسطس": 8, "آب": 8, "اب": 8, "سبتمبر": 9, "أيلول": 9, "ايلول": 9, "أكتوبر": 10, "اكتوبر": 10,
+                 "تشرين الأول": 10, "تشرين الاول": 10, "نوفمبر": 11, "تشرين الثاني": 11, "ديسمبر": 12, "كانون الأول": 12,
+                 "كانون الاول": 12}
 SITE_RE = re.compile(r"^(?:br|branch|site)[\s\-_]*0*(\d{1,2})$", re.I)
 WAREHOUSE_RE = re.compile(r"^(?:wh|warehouse|main[\s\-_]*warehouse)(?:[\s\-_]*main)?$", re.I)
 KNOWN_SITES = {"WH-MAIN", "BR-1", "BR-2"}
@@ -42,7 +58,8 @@ MONTHS = {m: i for i, m in enumerate(
 
 
 def _norm_header(h: Any) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(h).lower())).strip()
+    h = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(h))  # camelCase: skuCode -> sku Code
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\u0621-\u064a]+", " ", h.lower())).strip()
 
 
 def map_headers(headers: list[str]) -> tuple[dict[str, str], list[str]]:
@@ -59,10 +76,10 @@ def map_headers(headers: list[str]) -> tuple[dict[str, str], list[str]]:
 
 
 def normalize_site(value: Any) -> str | None:
-    s = str(value or "").strip()
-    if WAREHOUSE_RE.match(s):
+    s = str(value or "").strip().translate(ARABIC_DIGITS)
+    if WAREHOUSE_RE.match(s) or re.fullmatch(r"(?:ال)?مستودع(?:\s+(?:ال)?رئيسي)?", s):
         return "WH-MAIN"
-    m = SITE_RE.match(s)
+    m = SITE_RE.match(s) or re.fullmatch(r"(?:ال)?فرع\s*0*(\d{1,2})", s)
     return f"BR-{int(m.group(1))}" if m else None
 
 
@@ -82,7 +99,15 @@ def parse_date(value: Any) -> tuple[date | None, str | None]:
     s = str(value if value is not None else "").strip()
     if not s:
         return None, "missing expiry date"
-    s_clean = s.replace(",", " ").replace(".", "/").strip()
+    s_clean = s.translate(ARABIC_DIGITS).replace("،", " ").replace(",", " ").replace(".", "/").strip()
+    for ar, mon in sorted(ARABIC_MONTHS.items(), key=lambda kv: -len(kv[0])):  # "22 كانون الأول 2026" -> "22 dec 2026"
+        if ar in s_clean:
+            s_clean = re.sub(r"\s+", " ", s_clean.replace(ar, f" {list(MONTHS)[mon - 1]} ")).strip()
+            break
+    # Compact yyyymmdd (e.g. 20270630)
+    m = re.fullmatch(r"(20\d{2})(\d{2})(\d{2})", s_clean)
+    if m:
+        return _mk(int(m.group(1)), int(m.group(2)), int(m.group(3)), s)
     # ISO yyyy-mm-dd / yyyy/mm/dd
     m = re.fullmatch(r"(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s_clean)
     if m:
@@ -91,6 +116,8 @@ def parse_date(value: Any) -> tuple[date | None, str | None]:
     m = re.fullmatch(r"(\d{1,2})[-/](\d{1,2})[-/](\d{4})", s_clean)
     if m:
         a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if a > 12 and b > 12:
+            return None, f"invalid calendar date '{s}' (no month in it)"
         if a > 12 and b <= 12:
             return _mk(y, b, a, s)
         if b > 12 and a <= 12:
@@ -143,7 +170,7 @@ def parse_quantity(value: Any) -> tuple[int | None, str | None]:
     if isinstance(value, (int, float)):
         num, unit = float(value), ""
     else:
-        m = re.fullmatch(r"\s*(-?[\d,]*\.?\d+)\s*([A-Za-z]*)\.?\s*", str(value))
+        m = re.fullmatch(r"\s*(-?[\d,]*\.?\d+)\s*([A-Za-z\u0621-\u064a]*)\.?\s*", str(value).translate(ARABIC_DIGITS))
         if not m:
             return None, f"quantity '{value}' is not a number"
         try:
@@ -170,6 +197,69 @@ def parse_price(value: Any) -> tuple[float | None, str | None]:
     return (p, None) if p > 0 else (None, f"price '{value}' must be greater than 0")
 
 
+def _json_lines(text: str) -> list[Any] | None:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    try:
+        return [json.loads(ln) for ln in lines] if len(lines) > 1 else None
+    except json.JSONDecodeError:
+        return None
+
+
+def _find_items(obj: Any, depth: int = 0) -> tuple[list[Any] | None, dict[str, Any]]:
+    """Find the list of item records anywhere in a JSON document (e.g. {"export": {"items": [...]}}).
+
+    Returns (items, meta) where meta holds the scalar fields seen on the way (such as "branch").
+    The list with the most objects wins. An object whose values are all objects ({"SKU-101": {...}}) is
+    read as a list, with the key kept as "_key" (used as the SKU only if the record has no SKU field).
+    """
+    if isinstance(obj, list):
+        return obj, {}
+    if not isinstance(obj, dict) or depth > 4:
+        return None, {}
+    meta = {k: v for k, v in obj.items() if not isinstance(v, (list, dict))}
+    best: list[Any] | None = None
+    for k, v in obj.items():
+        if isinstance(v, list) and sum(isinstance(x, dict) for x in v) > sum(isinstance(x, dict) for x in best or []):
+            best = v
+    if best is None:
+        for k, v in obj.items():
+            if isinstance(v, dict):
+                items, sub = _find_items(v, depth + 1)
+                if items is not None and (best is None or len(items) > len(best)):
+                    best, meta = items, {**meta, **sub}
+    if best is None and obj and all(isinstance(v, dict) for v in obj.values()) and len(obj) > 1:
+        best = [{"_key": k, **v} for k, v in obj.items()]
+    return best, meta
+
+
+def _flatten(rec: dict[str, Any]) -> dict[str, Any]:
+    """One level of nesting is lifted: {"product": {"code": ..}} -> also "code" (and "product code") at top level."""
+    out = dict(rec)
+    for k, v in rec.items():
+        if isinstance(v, dict):
+            for ck, cv in v.items():
+                out.setdefault(f"{k} {ck}", cv)
+                out.setdefault(ck, cv)
+    return out
+
+
+def _field_getter(raw: dict[str, Any]):
+    """Per-record field lookup, so records in one file may use different key names for the same field."""
+    keys: dict[str, str] = {}
+    raw = {k: v for k, v in raw.items() if not isinstance(v, (dict, list))}  # nested objects were flattened already
+    for k in raw:
+        f = _ALIAS_LOOKUP.get(_norm_header(k))
+        if f and f not in keys and raw.get(k) not in (None, ""):
+            keys[f] = k
+    for k in raw:  # fall back to an empty/None value so "blank quantity" is reported rather than "no column"
+        f = _ALIAS_LOOKUP.get(_norm_header(k))
+        if f and f not in keys:
+            keys[f] = k
+    if "sku" not in keys and "_key" in raw:
+        keys["sku"] = "_key"
+    return lambda f: raw.get(keys[f]) if f in keys else None, keys
+
+
 def read_records(name: str, data: bytes) -> tuple[list[dict[str, Any]], dict[str, Any], bool]:
     """Return (records, file_meta). Raises ValueError with a readable message if unreadable."""
     text = None
@@ -186,17 +276,13 @@ def read_records(name: str, data: bytes) -> tuple[list[dict[str, Any]], dict[str
         try:
             obj = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"invalid JSON: {exc.msg} (line {exc.lineno})")
-        meta: dict[str, Any] = {}
-        if isinstance(obj, dict):
-            meta = {k: v for k, v in obj.items() if not isinstance(v, list)}
-            lists = [v for v in obj.values() if isinstance(v, list)]
-            if not lists:
-                raise ValueError("JSON has no list of items")
-            obj = lists[0]
-        if not isinstance(obj, list):
-            raise ValueError("JSON is not a list of items")
-        return [r if isinstance(r, dict) else {"_value": r} for r in obj], meta, False
+            obj = _json_lines(text)  # newline-delimited JSON (one object per line)?
+            if obj is None:
+                raise ValueError(f"invalid JSON: {exc.msg} (line {exc.lineno})")
+        items, meta = _find_items(obj)
+        if items is None:
+            raise ValueError("JSON has no list of item records (looked inside nested objects too)")
+        return [_flatten(r) if isinstance(r, dict) else {"_value": r} for r in items], meta, False
     # The delimiter is the one used most in the header line (robust against junk rows like ",,,,").
     header = next((ln for ln in text.splitlines() if ln.strip()), "")
     counts = {d: header.count(d) for d in ",;\t|"}
@@ -269,8 +355,9 @@ def ingest_bytes(conn: sqlite3.Connection, name: str, data: bytes, location_hint
             if k not in headers and k != "_extra_values":
                 headers.append(k)
     mapping, ignored = map_headers(headers)
+    ignored = [h for h in ignored if h not in ("_key", "_value") and not any(h == k for k in mapping.values())
+               and _ALIAS_LOOKUP.get(_norm_header(h)) is None and not h.startswith(tuple(f"{p} " for p in headers))]
     file_site = _file_location(name, meta, location_hint)
-    missing_cols = [f for f in ("sku", "quantity", "expiry") if f not in mapping]
 
     # Row numbers: CSV counts the header as line 1; JSON items are numbered from 1.
     seen: dict[tuple[str, str, str], tuple[int, int]] = {}
@@ -279,63 +366,11 @@ def ingest_bytes(conn: sqlite3.Connection, name: str, data: bytes, location_hint
     flagged = 0
     for idx, raw in enumerate(records, start=2 if is_csv else 1):
         raw_by_row[idx] = raw
-        reasons: list[str] = []
-        if missing_cols:
-            reasons.append("file has no column for " + ", ".join(missing_cols))
-        if raw.get("_extra_values"):
-            reasons.append("row has more values than the header")
-        get = lambda f: raw.get(mapping[f]) if f in mapping else None  # noqa: E731
-
-        code = str(get("sku") or "").strip().upper()
-        name_val = str(get("name") or "").strip()
-        sku = None
-        if not code:
-            reasons.append("missing SKU code")
-        elif code in products:
-            sku = code
-            cat_name = products[code]["name"]
-            if name_val and not _same_product(name_val, cat_name):
-                reasons.append(f"SKU {code} is '{cat_name}' in the catalog but the file says '{name_val}'")
-                sku = None
-        elif code in old_codes:
-            reasons.append(f"code {code} has changed: catalog now lists it as {old_codes[code]} (confirm before importing)")
-        else:
-            hint = ""
-            if name_val:
-                best = max(products.values(), key=lambda p: difflib.SequenceMatcher(None, name_val.lower(), p["name"].lower()).ratio(), default=None)
-                if best and difflib.SequenceMatcher(None, name_val.lower(), best["name"].lower()).ratio() >= 0.8:
-                    hint = f" (name looks like {best['sku']} '{best['name']}': possible changed code)"
-            reasons.append(f"unknown SKU code '{code}'{hint}")
-
-        site = normalize_site(get("location")) if "location" in mapping and str(get("location") or "").strip() else file_site
-        if "location" in mapping and str(get("location") or "").strip() and not normalize_site(get("location")):
-            reasons.append(f"unknown location '{get('location')}'")
-        elif not site:
-            reasons.append("no location: the file has no branch column and its name does not say which branch")
-        elif site not in known_sites:
-            reasons.append(f"unknown location '{site}'")
-
-        batch = str(get("batch") or "").strip()
-        if not batch:
-            reasons.append("missing batch number")
-
-        exp, why = parse_date(get("expiry")) if "expiry" in mapping else (None, None)
-        if why:
-            reasons.append(why)
-        elif exp and exp < date.today():
-            reasons.append(f"already expired on {exp.isoformat()} (needs disposal review, not imported as stock)")
-
-        qty, why = parse_quantity(get("quantity")) if "quantity" in mapping else (None, None)
-        if why:
-            reasons.append(why)
-
-        price, why = parse_price(get("price"))
-        if why:
-            reasons.append(why)
-        if price is None and sku:
-            price = float(products[sku]["unit_price_jod"])
-
-        clean = {"sku": sku, "batch": batch, "location": site, "expiry": exp, "quantity": qty, "price": price}
+        try:
+            reasons, clean = _check_row(raw, products, old_codes, file_site, known_sites)
+        except Exception as exc:  # a value we never anticipated: flag the row, never crash the file
+            reasons, clean = [f"row could not be parsed ({type(exc).__name__})"], None
+        sku, batch, site, qty = (clean or {}).get("sku"), (clean or {}).get("batch"), (clean or {}).get("location"), (clean or {}).get("quantity")
         if not reasons and sku:
             key = (sku, batch, site)
             if key in seen:
@@ -356,7 +391,80 @@ def ingest_bytes(conn: sqlite3.Connection, name: str, data: bytes, location_hint
             flagged += 1
         else:
             clean_rows[idx] = clean
+    return _finish(conn, name, sha, now, records, clean_rows, flagged, file_site, ignored, mapping, products)
 
+
+def _check_row(raw: dict[str, Any], products: dict, old_codes: dict, file_site: str | None,
+               known_sites: set[str]) -> tuple[list[str], dict[str, Any] | None]:
+    """Validate one record. Returns (reasons, clean_row). Never guesses: anything doubtful becomes a reason."""
+    if "_value" in raw:
+        return [f"not an item record: {str(raw['_value'])[:40]!r}"], None
+    reasons: list[str] = []
+    get, mapping = _field_getter(raw)
+    absent = {"sku": "missing SKU code (no SKU field in this record)",
+              "quantity": "blank quantity (no quantity field in this record)",
+              "expiry": "missing expiry date (no expiry field in this record)"}
+    reasons += [msg for f, msg in absent.items() if f not in mapping]
+    if raw.get("_extra_values"):
+        reasons.append("row has more values than the header")
+    code = str(get("sku") or "").strip().upper()
+    name_val = str(get("name") or "").strip()
+    sku = None
+    if "sku" in mapping and not code:
+        reasons.append("missing SKU code")
+    elif code in products:
+        sku = code
+        cat_name = products[code]["name"]
+        if name_val and not _same_product(name_val, cat_name):
+            reasons.append(f"SKU {code} is '{cat_name}' in the catalog but the file says '{name_val}'")
+            sku = None
+    elif code in old_codes:
+        reasons.append(f"code {code} has changed: catalog now lists it as {old_codes[code]} (confirm before importing)")
+    elif code:
+        hint = ""
+        if name_val:
+            best = max(products.values(), key=lambda p: difflib.SequenceMatcher(None, name_val.lower(), p["name"].lower()).ratio(), default=None)
+            if best and difflib.SequenceMatcher(None, name_val.lower(), best["name"].lower()).ratio() >= 0.8:
+                hint = f" (name looks like {best['sku']} '{best['name']}': possible changed code)"
+        reasons.append(f"unknown SKU code '{code}'{hint}")
+
+    loc_val = str(get("location") or "").strip()
+    site = normalize_site(loc_val) if loc_val else file_site
+    if loc_val and not site:
+        reasons.append(f"unknown location '{loc_val}'")
+    elif not site:
+        reasons.append("no location: the file has no branch column and its name does not say which branch")
+    elif site not in known_sites:
+        reasons.append(f"unknown location '{site}'")
+
+    batch = str(get("batch") or "").strip()
+    if not batch:
+        reasons.append("missing batch number (needed to trace the batch for expiry, transfers and quarantine)")
+
+    exp, why = parse_date(get("expiry")) if "expiry" in mapping else (None, None)
+    if why:
+        reasons.append(why)
+    elif exp and exp < date.today():
+        reasons.append(f"already expired on {exp.isoformat()} (needs disposal review, not imported as stock)")
+
+    qty, why = parse_quantity(get("quantity")) if "quantity" in mapping else (None, None)
+    if why:
+        reasons.append(why)
+
+    price, why = parse_price(get("price"))
+    if why:
+        reasons.append(why)
+    if price is None and sku:
+        price = float(products[sku]["unit_price_jod"])
+    if "sku" not in mapping:
+        pass
+    elif not sku and not reasons:
+        reasons.append("no usable SKU")
+    return reasons, {"sku": sku, "batch": batch, "location": site, "expiry": exp, "quantity": qty, "price": price}
+
+
+def _finish(conn: sqlite3.Connection, name: str, sha: str, now: str, records: list, clean_rows: dict, flagged: int,
+            file_site: str | None, ignored: list[str], mapping: dict[str, str], products: dict) -> dict[str, Any]:
     for c in clean_rows.values():
         p = products[c["sku"]]
         row = conn.execute("SELECT id FROM inventory WHERE sku = ? AND batch = ? AND location = ?",

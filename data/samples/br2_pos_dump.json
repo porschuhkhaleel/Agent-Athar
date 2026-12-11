@@ -1,0 +1,20 @@
+{
+  "meta": {"system": "PharmaPOS 9", "store": "Branch 2", "generated": "2026-12-10T22:00:00+03:00"},
+  "data": {
+    "page": 1,
+    "records": [
+      {"skuCode": "SKU-108", "itemName": "Amlodipine 5mg Tablets (30s)", "lotNo": "PX-108", "expDate": "December 22, 2028", "onHand": 14},
+      {"item": {"sku": "SKU-109", "name": "Atorvastatin 20mg Tablets (30s)"}, "lot": "PX-109", "expiry": "22-Dec-2028", "qty": "7 packs"},
+      {"skuCode": "SKU-121", "lotNo": "PX-121", "expDate": "2028-02-30", "onHand": 3},
+      {"skuCode": "SKU-127", "lotNo": "PX-127", "expDate": 47000, "onHand": 5},
+      {"skuCode": "SKU-126", "lotNo": "PX-126", "expDate": "2028-08-31", "onHand": "ten"},
+      {"skuCode": "SKU-130", "lotNo": "PX-130", "expDate": "2028-08-31", "onHand": null},
+      {"skuCode": "SKU-118", "lotNo": "PX-118", "onHand": 4},
+      {"skuCode": "SKU-108", "itemName": "Amlodipine 5mg Tablets (30s)", "lotNo": "PX-108", "expDate": "December 22, 2028", "onHand": 14},
+      {"skuCode": "SKU-122", "lotNo": "PX-122", "expDate": "2028-06-30", "onHand": 2, "store": "BR-9"},
+      {"skuCode": "SKU-124", "itemName": "Ibuprofen 400mg Tablets (20s)", "lotNo": "PX-124", "expDate": "2028-06-30", "onHand": 2},
+      {"skuCode": "SKU-105", "lotNo": "PX-105", "expDate": "2028-09-30", "onHand": 11, "promo": {"type": "bundle", "discount": 0.1}, "tags": ["slow"]},
+      "--- end of page ---"
+    ]
+  }
+}
