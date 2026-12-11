@@ -14,11 +14,13 @@ def test_planted_files_flag_every_problem(client):
     run = client.post("/api/agent/run", json={"goal_text": "Audit the new inventory files"}).json()
     files = {f["file"]: f for f in next(s for s in run["trace"] if s.get("tool") == "audit_inventory_files")["result"]["new_files_audited"]}
     assert files["branch1_raw_export.csv"]["rows_flagged"] == 7
-    assert files["branch2_raw_export.json"]["rows_flagged"] == 5
-    assert files["branch3_inventory.csv"]["rows_flagged"] == 0
+    assert files["branch2_raw_export.json"]["rows_flagged"] == 6
+    assert files["inventory.csv"]["rows_flagged"] == 0
+    # Phase 1 proposal sizes: 12 messy rows per branch file, 90 clean inventory rows.
+    assert [files[n]["rows_total"] for n in ("branch1_raw_export.csv", "branch2_raw_export.json", "inventory.csv")] == [12, 12, 90]
     reasons = " | ".join(r["reasons"] for r in client.get("/api/flagged-rows").json())
     for expected in ["blank quantity", "missing expiry date", "ambiguous date", "unknown SKU code", "has changed",
-                     "negative quantity", "invalid calendar date", "already expired", "duplicate"]:
+                     "negative quantity", "unknown quantity unit", "invalid calendar date", "already expired", "duplicate"]:
         assert expected in reasons, expected
 
 
@@ -73,7 +75,7 @@ def test_parse_quantity_flags(raw):
 
 def test_pipe_delimited_file_with_junk_row(client):
     content = ("Item No|Drug Label|LOT|Use By|Packs|Cost/Pack|Branch\n"
-               "ATH-1002|Ibuprofen 400mg Tablets (20s)|P-01|2027/10/31|40|1.80|BR-1\n"
+               "SKU-102|Ibuprofen 400mg Tablets (20s)|P-01|2027/10/31|40|1.80|BR-1\n"
                ",,,,,,\n")
     res = client.post("/api/ingest/upload", json={"filename": "pipe_export.txt", "content": content}).json()
     assert res["rows_clean"] == 1 and res["rows_flagged"] == 1

@@ -61,7 +61,7 @@ def test_file_dropped_in_inbox_runs_the_agent(client, monitor, tmp_path, monkeyp
     monkeypatch.setattr(config, "INBOX_DIR", tmp_path)
     assert monitor.cycle(do_serial=False, do_cold=False, do_inbox=True) == []
     (tmp_path / "br2_stocktake.csv").write_text(
-        "sku,name,batch,expiry,qty,branch\nATH-1002,Ibuprofen 400mg Tablets (20s),IN-01,2028-01-31,30,BR-2\n", encoding="utf-8")
+        "sku,name,batch,expiry,qty,branch\nSKU-102,Ibuprofen 400mg Tablets (20s),IN-01,2028-01-31,30,BR-2\n", encoding="utf-8")
     acts = monitor.cycle(do_serial=False, do_cold=False, do_inbox=True)
     assert acts and acts[0].startswith("inbox file")
     files = {f["file_name"] for f in client.get("/api/ingest/files").json()}
@@ -81,7 +81,7 @@ def test_serial_samples_are_validated(client):
 def test_inbox_file_already_audited_by_another_run_still_gets_a_full_run(client, monitor, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "INBOX_DIR", tmp_path)
     (tmp_path / "late_export.csv").write_text(
-        "sku,name,batch,expiry,qty,branch\nATH-1002,Ibuprofen 400mg Tablets (20s),IN-02,2028-01-31,30,BR-2\n", encoding="utf-8")
+        "sku,name,batch,expiry,qty,branch\nSKU-102,Ibuprofen 400mg Tablets (20s),IN-02,2028-01-31,30,BR-2\n", encoding="utf-8")
     client.post("/api/agent/run", json={"goal_text": "Audit the inventory files"})  # e.g. a cold-chain run audited it first
     acts = monitor.cycle(do_serial=False, do_cold=False, do_inbox=True)
     assert acts and "late_export.csv" in acts[0]

@@ -26,7 +26,7 @@ python -m pytest -q tests
 - Reset now clears that table. The patient chat is disabled by default.
 
 **3. Mocked tools.** All 5 agent tools are real functions in `backend/tools.py`. Each run changed real DB rows:
-- `audit_inventory_files`: +164 inventory rows, +12 flagged rows.
+- `audit_inventory_files`: +101 inventory rows, +13 flagged rows (re-run Dec 11 on the proposal-aligned data).
 - `build_purchase_orders`: +3 proposals.
 - `triage_expiry`: +3 proposals.
 - `check_cold_chain`: +1 alarm, +1 proposal.
@@ -62,7 +62,7 @@ python -m pytest -q tests
 | PDFs (order, transfer, return, quarantine) plus email/Discord plus SQLite commit | Done. Email/Discord untested without credentials. |
 | No medical advice / no personal data / no irreversible action without approval | Done (tests and the compliance check) |
 | Arduino DHT11 + buzzer over serial | Code done; **not tested on a physical board** |
-| Data: WH-MAIN + BR-1 + BR-2, SKU-101..130, daily sales rows, 12-row messy files | **Different:** BR-1/2/3, ATH-1001..1030, monthly rows, ~60-row messy files. Listed honestly in the technical PDF. Team decision whether to align. |
+| Data: WH-MAIN + BR-1 + BR-2 (65/35), SKU-101..130, 720 sales rows, 90-row inventory, 12-row messy files | **Aligned Dec 11.** Sales rows are dated twice a month (still 720 rows). Covered by a test. |
 | Dashboard in React + TypeScript | **Different:** React in JavaScript. Listed in the technical PDF. |
 
 ## Deliverables

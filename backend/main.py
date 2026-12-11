@@ -116,7 +116,7 @@ class AdminAuditInput(BaseModel):
 
 
 class IotReadingInput(BaseModel):
-    sku: str = Field(default="ATH-1013", max_length=40)
+    sku: str = Field(default="SKU-113", max_length=40)
     units: int | None = Field(default=None, ge=0, le=100000)
     temp_c: float | None = Field(default=None, ge=-40, le=80)
     humidity: float | None = Field(default=None, ge=0, le=100)

@@ -92,16 +92,16 @@ check("all four document types produced", kinds >= {"PO", "TS", "RN", "QT"}, ", 
 
 print("\n5. Unseen input: a brand-new messy file")
 unseen = ("Item No|Drug Label|LOT|Use By|Packs|Cost/Pack|Branch|Remarks|Supervisor\n"
-          "ATH-1002|Ibuprofen 400mg Tablets (20s)|NEW-01|2027/10/31|40|1.80|BR-1|ok|x\n"
-          "ATH-1001|Paracetamol 500mg Tablets (24s)|NEW-02|31.12.2027|25|1.20|BR-1||x\n"
-          "ATH-7777|Unknown Cream 30g|NEW-03|2027-06-30|10|2.50|BR-1||x\n"
-          "ATH-1006|Omeprazole 20mg Capsules (14s)|NEW-04||12|2.60|BR-1||x\n"
-          "ATH-1008|Amlodipine 5mg Tablets (30s)|NEW-05|2027-W40|8|2.40|BR-1||x\n"
-          "ATH-1009|Atorvastatin 20mg Tablets (30s)|NEW-06|2027-08-31||4.30|BR-1||x\n"
-          "ATH-1011|Salbutamol Inhaler 100mcg|NEW-07|2027-05-31|3 dozen|3.20|BR-7||x\n"
-          "ATH-1012|Vitamin D3 Drops 400IU 15ml|NEW-08|07/08/2027|5|6.00|BR-1||x\n"
+          "SKU-102|Ibuprofen 400mg Tablets (20s)|NEW-01|2027/10/31|40|1.80|BR-1|ok|x\n"
+          "SKU-101|Paracetamol 500mg Tablets (24s)|NEW-02|31.12.2027|25|1.20|BR-1||x\n"
+          "SKU-777|Unknown Cream 30g|NEW-03|2027-06-30|10|2.50|BR-1||x\n"
+          "SKU-106|Omeprazole 20mg Capsules (14s)|NEW-04||12|2.60|BR-1||x\n"
+          "SKU-108|Amlodipine 5mg Tablets (30s)|NEW-05|2027-W40|8|2.40|BR-1||x\n"
+          "SKU-109|Atorvastatin 20mg Tablets (30s)|NEW-06|2027-08-31||4.30|BR-1||x\n"
+          "SKU-111|Salbutamol Inhaler 100mcg|NEW-07|2027-05-31|3 dozen|3.20|BR-7||x\n"
+          "SKU-112|Vitamin D3 Drops 400IU 15ml|NEW-08|07/08/2027|5|6.00|BR-1||x\n"
           ",,,,,,,,\n"
-          "ATH-1003|Amoxicillin 500mg Capsules (20s)|NEW-09|2027-09-30|six|3.40|BR-1||x|extra\n")
+          "SKU-103|Amoxicillin 500mg Capsules (20s)|NEW-09|2027-09-30|six|3.40|BR-1||x|extra\n")
 r = c.post("/api/ingest/upload", json={"filename": "never_seen_before_export.txt", "content": unseen})
 res = r.json()
 check("no crash", r.status_code == 200, f"HTTP {r.status_code}, status {res.get('status')}")

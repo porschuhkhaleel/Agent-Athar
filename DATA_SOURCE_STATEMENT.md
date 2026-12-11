@@ -5,10 +5,11 @@
 ## What is generated
 | Data | Contents | How it is made |
 |---|---|---|
-| Product catalogue | 30 SKUs (`ATH-1001` … `ATH-1030`) with generic product names, storage zone (room/fridge) and unit price in JOD | Hand-written list in the generator. Prices are illustrative, not real market prices. |
+| Product catalogue | 30 SKUs (`SKU-101` … `SKU-130`) with generic product names, storage zone (room/fridge) and unit price in JOD | Hand-written list in the generator. Prices are illustrative, not real market prices. |
 | Suppliers | 3 fictional distributors: Levant Pharma Supply, Jordan Valley Distributors, Petra MedTrade | Fictional names. Minimum order (50/75/60 JOD), return window (6 months / 3 months / none), lead time and return credit were chosen to exercise the bundling and return logic. |
-| Sales history | 6 months of monthly unit sales for 30 SKUs × 3 branches (BR-1, BR-2, BR-3) | Seeded random numbers around a base demand with a trend, anchored to the current date. |
-| Inventory exports | `branch1_raw_export.csv`, `branch2_raw_export.json`, `branch3_inventory.csv` in `data/raw/` | Generated from the catalogue. Problems such as blank quantity, ambiguous dates, unknown SKUs and duplicates are **planted on purpose** to test the file audit. |
+| Sites | A central warehouse `WH-MAIN` and two branches: `BR-1` (high demand, about 65% of sales) and `BR-2` (slower, about 35%) | Fictional sites, as in the Phase 1 proposal. The warehouse holds stock but makes no retail sales. |
+| Sales history | `sales_history.csv`: 720 rows, 6 months × 2 dated rows a month (1st and 16th) for 30 SKUs × 2 branches | Seeded random numbers around a base demand with a trend and an autumn/winter rise for a few items, anchored to the current date. The forecast adds them up by month. |
+| Inventory exports | `inventory.csv` (90 clean rows: 30 SKUs × 3 sites), `branch1_raw_export.csv` (12 messy rows), `branch2_raw_export.json` (12 messy entries) in `data/raw/` | Generated from the catalogue. Problems such as blank quantity, ambiguous dates, unknown SKUs and duplicates are **planted on purpose** to test the file audit. |
 | Practice files | `data/samples/*.csv / *.json` | Hand-written synthetic files with different formats, for rehearsing the unseen-file test. |
 | Sensor readings | Fridge and room temperatures | Simulator (`SENSOR_MODE=simulated`), clearly labelled "Simulator" in the dashboard. Optional live readings from an Arduino DHT11 in serial mode. |
 

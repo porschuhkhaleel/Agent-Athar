@@ -53,6 +53,9 @@ def reset_demo(db_path: str, anchor: date | None = None) -> dict[str, Any]:
     suppliers = json.loads((seed_dir / "suppliers.json").read_text(encoding="utf-8"))
     with (seed_dir / "sales_history.csv").open(encoding="utf-8") as f:
         sales = list(csv.DictReader(f))
+    # Rows are dated (two per month); the forecast aggregates them by calendar month.
+    sales = [{"period_label": (r.get("sale_date") or r.get("period_label") or "")[:7], "location": r["location"], "sku": r["sku"],
+              "quantity_sold": r["quantity_sold"], "unit_price_jod": r.get("price") or r.get("unit_price_jod")} for r in sales]
 
     conn = connect(db_path)
     try:

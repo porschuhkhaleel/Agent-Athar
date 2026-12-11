@@ -35,6 +35,8 @@ HEADER_ALIASES = {
 _ALIAS_LOOKUP = {alias: field for field, aliases in HEADER_ALIASES.items() for alias in aliases}
 COUNT_UNITS = {"", "box", "boxes", "pcs", "pc", "piece", "pieces", "unit", "units", "pack", "packs", "ea", "each"}
 SITE_RE = re.compile(r"^(?:br|branch|site)[\s\-_]*0*(\d{1,2})$", re.I)
+WAREHOUSE_RE = re.compile(r"^(?:wh|warehouse|main[\s\-_]*warehouse)(?:[\s\-_]*main)?$", re.I)
+KNOWN_SITES = {"WH-MAIN", "BR-1", "BR-2"}
 MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
@@ -58,6 +60,8 @@ def map_headers(headers: list[str]) -> tuple[dict[str, str], list[str]]:
 
 def normalize_site(value: Any) -> str | None:
     s = str(value or "").strip()
+    if WAREHOUSE_RE.match(s):
+        return "WH-MAIN"
     m = SITE_RE.match(s)
     return f"BR-{int(m.group(1))}" if m else None
 
@@ -240,7 +244,7 @@ def ingest_bytes(conn: sqlite3.Connection, name: str, data: bytes, location_hint
         return {"file": name, "status": "ALREADY_AUDITED", "rows_total": prev["rows_total"],
                 "rows_clean": prev["rows_clean"], "rows_flagged": prev["rows_flagged"], "location": prev["location"]}
 
-    known_sites = known_sites or {"BR-1", "BR-2", "BR-3"}
+    known_sites = known_sites or KNOWN_SITES
     products = {r["sku"]: dict(r) for r in conn.execute("SELECT * FROM products")}
     old_codes = {c.strip().upper(): sku for sku, p in products.items() for c in (p["old_codes"] or "").split(",") if c.strip()}
 

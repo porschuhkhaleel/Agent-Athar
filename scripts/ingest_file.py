@@ -20,7 +20,7 @@ from backend.seed import ensure_seeded  # noqa: E402
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("file")
-    ap.add_argument("--location", help="branch code (BR-1/BR-2/BR-3) if the file does not say")
+    ap.add_argument("--location", help="branch code (WH-MAIN/BR-1/BR-2) if the file does not say")
     args = ap.parse_args()
     path = Path(args.file)
     if not path.is_file():

@@ -73,10 +73,12 @@ def screen_goal(goal: str) -> str | None:
 def parse_params(goal: str) -> dict[str, Any]:
     params: dict[str, Any] = {}
     g = goal.lower()
-    m = re.search(r"\b(?:br|branch|site)[\s\-_]*0*([1-3])\b", g) or re.search(r"الفرع\s*([1-3١-٣])", goal)
+    m = re.search(r"\b(?:br|branch|site)[\s\-_]*0*([12])\b", g) or re.search(r"الفرع\s*([12١٢])", goal)
     if m:
-        d = m.group(1).translate(str.maketrans("١٢٣", "123"))
+        d = m.group(1).translate(str.maketrans("١٢", "12"))
         params["site"] = f"BR-{d}"
+    elif re.search(r"\b(?:wh-main|warehouse)\b", g) or "المستودع" in goal:
+        params["site"] = "WH-MAIN"
     m = re.search(r"(\d{1,3})\s*(?:days?|يوم|أيام|ايام)", g)
     if m and 7 <= int(m.group(1)) <= 365:
         params["days"] = int(m.group(1))
@@ -155,7 +157,7 @@ def _offline_summary(goal: str, trace: list, proposals: list) -> str:
 
 
 SYSTEM_PROMPT = (
-    "You are Agent Athar, an autonomous pharmacy SUPPLY agent for Jordanian pharmacies (branches BR-1, BR-2, BR-3). "
+    "You are Agent Athar, an autonomous pharmacy SUPPLY agent for Jordanian pharmacies (central warehouse WH-MAIN, branches BR-1 and BR-2). "
     "Decompose the pharmacist's goal and call only the tools that goal needs, one or a few at a time. "
     "Call audit_inventory_files first when the goal depends on current stock. Tools only create proposals; a pharmacist "
     "approves them later, so never claim anything was ordered, moved or quarantined. Never give medical advice "

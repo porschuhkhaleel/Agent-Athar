@@ -306,8 +306,8 @@ def _execute_expiry_triage(conn, approval_id, lines, reasoning, approved_at) -> 
         total = round(sum(b["quantity"] * float(b["unit_price_jod"]) for b in group), 2)
         doc = _write_doc(conn, "TRANSFER_SHEET", dict(
             title="Stock Transfer Sheet",
-            from_block=("From branch", [src, "Dispatching site"]),
-            to_block=("To branch", [dst, "Receiving site"]),
+            from_block=("From site", [src, "Dispatching site"]),
+            to_block=("To site", [dst, "Receiving site"]),
             rows=[_row(b["sku"], b["name"], b.get("batch"), b.get("expiry_date"), b["quantity"], b["unit_price_jod"]) for b in group],
             grand_total_label="JOD preserved",
             grand_total_jod=total,

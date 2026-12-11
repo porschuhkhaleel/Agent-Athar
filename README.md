@@ -83,11 +83,14 @@ Start from a clean state: click **Reset demo** in the top bar, or run `python sc
    - **Approval queue:** 6 cards:
      - 3 purchase orders, one per supplier. Each bundle total is at or above that supplier's minimum. The Petra MedTrade bundle is topped up to exactly its 60.00 JOD minimum.
      - **Seasonal spike:** the Levant order includes Saline Nasal Spray at BR-1. Its winter demand rose from about 50 to about 100 a month, so 14 days of stock triggers a reorder. The reasoning explains that a fixed 6-month-average rule would have seen about 17 days and waited.
-     - 3 expiry-triage cards (transfers and a supplier return, each chosen by JOD preserved).
-   - **Data audit:** 12 rows flagged for a human, from the planted messy files.
+     - 3 expiry-triage cards, each chosen by JOD preserved:
+       - Vitamin D3 drops at BR-2: transfer to BR-1, because the supplier takes no returns.
+       - Zinc cream at BR-1: return to the supplier for full credit.
+       - Folic acid at the warehouse WH-MAIN: transfer what BR-1 can sell and return the rest.
+   - **Data audit:** 13 rows flagged for a human, from the two 12-row messy branch files.
      - `branch1_raw_export.csv` (7 flagged): blank quantity, missing expiry, conflicting duplicate, a changed product code, an unknown SKU, and an ambiguous date `03/04/YYYY`.
-     - `branch2_raw_export.json` (5 flagged): negative quantity, the impossible date 31/02, an unknown pack unit "cartons", an already-expired batch, and an exact duplicate.
-     - `branch3_inventory.csv`: imported with 0 flags.
+     - `branch2_raw_export.json` (6 flagged): a null quantity, a missing expiry key, the impossible date 31/02, an unknown pack unit "cartons", an already-expired batch, and a negative quantity. Rows such as "30 boxes" and "Dec 22, 2027" are understood and imported.
+     - `inventory.csv`: 90 clean rows (30 SKUs × WH-MAIN, BR-1, BR-2), imported with 0 flags.
 2. **Approve a purchase order.** Click **Approve** on the Petra MedTrade order.
    - The card moves to "Recent decisions" with status **Approved**, the Amman time, and a link **PO-2026-0001.pdf**.
    - The file is at `outputs/pdfs/PO-2026-0001.pdf`.

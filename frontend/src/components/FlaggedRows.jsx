@@ -44,7 +44,7 @@ export default function FlaggedRows({ refreshKey, onChange }) {
           <select value={location} onChange={(e) => setLocation(e.target.value)}
             className="mt-1 block rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-sm">
             <option value="">Detect from file</option>
-            <option>BR-1</option><option>BR-2</option><option>BR-3</option>
+            <option>WH-MAIN</option><option>BR-1</option><option>BR-2</option>
           </select>
         </label>
         <input ref={input} type="file" accept=".csv,.json,.tsv,.txt" className="hidden" onChange={onFile} aria-label="Choose inventory file" />

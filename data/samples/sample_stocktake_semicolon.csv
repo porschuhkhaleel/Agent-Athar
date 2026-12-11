@@ -1,10 +1,10 @@
 Article;Item Description;Lot No;Best Before;Stock;Unit Cost;Shelf;Counted By
-ATH-1001;Paracetamol 500mg Tablets (24s);PA-7701;2027.09.30;48;1.20;A1;team-a
-ATH-1006;Omeprazole 20mg Capsules (14s);OM-7702;30-Nov-2027;2 packs;2.60;A3;team-a
-ATH-1008;Amlodipine 5mg Tablets (30s);AM-7703;;35;2.40;B1;team-b
-ATH-1009;Atorvastatin 20mg Tablets (30s);AT-7704;2027-13-01;20;4.30;B1;team-b
-ATH-1011;Salbutamol Inhaler 100mcg;SA-7705;June 2027;;3.20;C2;team-a
-ATH-4455;Mystery Syrup 100ml;MY-7706;2027-05-31;12;2.00;C4;team-b
-ATH-1002;Ibuprofen 400mg Tablets (20s);IB-7707;2027-08-15;about 30;1.80;A2;team-a
-ATH-1007;Metformin 500mg Tablets (30s);ME-7708;15/08/2027;60;2.10;A4;team-b
-ATH-1007;Metformin 500mg Tablets (30s);ME-7708;15/08/2027;64;2.10;A4;team-a
+SKU-101;Paracetamol 500mg Tablets (24s);PA-7701;2027.09.30;48;1.20;A1;team-a
+SKU-106;Omeprazole 20mg Capsules (14s);OM-7702;30-Nov-2027;2 packs;2.60;A3;team-a
+SKU-108;Amlodipine 5mg Tablets (30s);AM-7703;;35;2.40;B1;team-b
+SKU-109;Atorvastatin 20mg Tablets (30s);AT-7704;2027-13-01;20;4.30;B1;team-b
+SKU-111;Salbutamol Inhaler 100mcg;SA-7705;June 2027;;3.20;C2;team-a
+SKU-455;Mystery Syrup 100ml;MY-7706;2027-05-31;12;2.00;C4;team-b
+SKU-102;Ibuprofen 400mg Tablets (20s);IB-7707;2027-08-15;about 30;1.80;A2;team-a
+SKU-107;Metformin 500mg Tablets (30s);ME-7708;15/08/2027;60;2.10;A4;team-b
+SKU-107;Metformin 500mg Tablets (30s);ME-7708;15/08/2027;64;2.10;A4;team-a

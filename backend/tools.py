@@ -19,7 +19,7 @@ from backend.notifier import send_discord_alert, send_email_alert
 from backend.telemetry import evaluate_zone, limit_text, send_serial_command
 from backend.triage import triage
 
-SITES = ["BR-1", "BR-2", "BR-3"]
+SITES = ["WH-MAIN", "BR-1", "BR-2"]  # central warehouse + two branches (Phase 1 proposal)
 ZONES = ["fridge", "room"]
 ESCALATE_AFTER_MIN = 5
 
@@ -250,7 +250,7 @@ def check_cold_chain(conn: sqlite3.Connection, zone: str | None = None, location
 # Registry (names, descriptions and JSON schemas the LLM sees)
 # ---------------------------------------------------------------------------
 
-_SITE = {"type": "string", "enum": SITES, "description": "Branch code. Omit for all branches."}
+_SITE = {"type": "string", "enum": SITES, "description": "Site code (WH-MAIN warehouse, BR-1, BR-2). Omit for all sites."}
 TOOLS: dict[str, dict[str, Any]] = {
     "audit_inventory_files": {
         "fn": audit_inventory_files,

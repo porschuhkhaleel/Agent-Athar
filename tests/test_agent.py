@@ -56,11 +56,11 @@ def test_changing_the_data_changes_the_proposals(client):
         client.post(f"/api/approvals/{po['id']}/decision", json={"decision": "REJECT"})
     # The stock changes: BR-1 sells through its paracetamol, which was well stocked before.
     with connect(main.DB_PATH) as conn:
-        conn.execute("UPDATE inventory SET quantity = 1 WHERE sku = 'ATH-1001' AND location = 'BR-1'")
+        conn.execute("UPDATE inventory SET quantity = 1 WHERE sku = 'SKU-101' AND location = 'BR-1'")
         conn.commit()
     client.post("/api/agent/run", json={"goal_text": "Prevent stockouts at BR-1"})
     after = {i["sku"] for po in pending(client, "PURCHASE_ORDER") for i in po["payload"]["items"]}
-    assert "ATH-1001" not in before and "ATH-1001" in after
+    assert "SKU-101" not in before and "SKU-101" in after
 
 
 @pytest.mark.parametrize("goal", [
@@ -128,8 +128,31 @@ def test_forecast_goal_uses_the_forecast_tool_only(client):
 def test_seasonal_spike_is_caught_by_the_recent_burn_rate(client):
     client.post("/api/agent/run", json={"goal_text": "Prevent stockouts at BR-1"})
     lines = [(i, po) for po in pending(client, "PURCHASE_ORDER") for i in po["payload"]["items"]
-             if i["sku"] == "ATH-1017" and i["location"] == "BR-1"]
+             if i["sku"] == "SKU-117" and i["location"] == "BR-1"]
     assert lines, "Saline Nasal Spray (winter spike) should be reordered"
     item, po = lines[0]
     assert item["trend_pct"] >= 15 and item["days_of_stock"] < 16
     assert "fixed reorder level would have waited" in po["reasoning"]
+
+
+def test_demo_data_matches_the_phase1_proposal(client):
+    """WH-MAIN + BR-1 + BR-2, SKU-101..SKU-130, 720 sales rows, BR-1 ~65% of branch sales."""
+    from backend.db import connect
+    conn = connect(main.DB_PATH)
+    try:
+        skus = [r[0] for r in conn.execute("SELECT sku FROM products ORDER BY sku")]
+        assert skus[0] == "SKU-101" and skus[-1] == "SKU-130" and len(skus) == 30
+        assert conn.execute("SELECT COUNT(*) FROM sales_history").fetchone()[0] == 720
+        by_site = dict(conn.execute("SELECT location, SUM(quantity_sold) FROM sales_history GROUP BY location").fetchall())
+        assert set(by_site) == {"BR-1", "BR-2"}  # the warehouse holds stock but makes no retail sales
+        share = by_site["BR-1"] / (by_site["BR-1"] + by_site["BR-2"])
+        assert 0.6 <= share <= 0.7, share
+    finally:
+        conn.close()
+    client.post("/api/agent/run", json={"goal_text": "Audit the inventory files"})
+    conn = connect(main.DB_PATH)
+    try:
+        sites = {r[0] for r in conn.execute("SELECT DISTINCT location FROM inventory")}
+        assert sites == {"WH-MAIN", "BR-1", "BR-2"}
+    finally:
+        conn.close()
