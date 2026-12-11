@@ -34,7 +34,7 @@ def return_allowed(window_months: int | None, days_left: int) -> bool:
     return MIN_RETURN_DAYS <= days_left <= window_months * 30
 
 
-def triage(conn: sqlite3.Connection, horizon_days: int = 90, site: str | None = None) -> dict[str, Any]:
+def triage(conn: sqlite3.Connection, horizon_days: int = 180, site: str | None = None) -> dict[str, Any]:
     today = date.today()
     demand = {(r["sku"], r["site"]): r for r in demand_table(conn)}
     suppliers = {r["name"]: dict(r) for r in conn.execute("SELECT * FROM suppliers")}

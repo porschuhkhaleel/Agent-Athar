@@ -18,6 +18,7 @@ os.environ.update({
     "DISCORD_WEBHOOK_URL": "", "SMTP_HOST": "", "SMTP_USER": "", "SMTP_PASSWORD": "", "ALERT_EMAIL_TO": "",
     "SENSOR_MODE": "simulated",
     "ENABLE_PATIENT_CHAT": "false",
+    "BACKGROUND_AGENT": "false",  # tests drive the monitor directly, one cycle at a time
 })
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 warnings.filterwarnings("ignore")

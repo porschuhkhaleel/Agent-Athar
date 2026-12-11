@@ -71,6 +71,12 @@ OLD_CODES = {"ATH-1001": "PAR-500"}
 LOW_STOCK_DAYS = {("ATH-1002", "BR-1"): 4, ("ATH-1006", "BR-1"): 6, ("ATH-1013", "BR-1"): 5, ("ATH-1014", "BR-1"): 8,
                   ("ATH-1003", "BR-1"): 5, ("ATH-1015", "BR-1"): 7, ("ATH-1016", "BR-1"): 9,
                   ("ATH-1029", "BR-1"): 5, ("ATH-1010", "BR-1"): 45, ("ATH-1007", "BR-2"): 6}
+# Autumn/winter demand shift: peak multiplier for cold-season items, scaled by month weight below.
+SEASONAL_PEAK = {"ATH-1017": 1.8, "ATH-1013": 1.5, "ATH-1001": 1.25}
+SEASON_WEIGHT = {9: 0.2, 10: 0.6, 11: 1.0, 12: 1.0, 1: 1.0, 2: 0.6, 3: 0.3}
+# Planted seasonal spike: Saline Nasal Spray at BR-1 holds 14 days at the recent (winter) rate. The agent's 3-month
+# burn rate flags it (14 < lead time 2 + 14 review days); a fixed 6-month-average rule would see ~17 days and wait.
+LOW_STOCK_DAYS[("ATH-1017", "BR-1")] = 14
 DEMAND_OVERRIDE = {("ATH-1012", "BR-2"): 0.1, ("ATH-1028", "BR-2"): 0.0, ("ATH-1028", "BR-3"): 0.0}
 # (sku, site, batch, qty, days until expiry): extra near-expiry batches
 NEAR_EXPIRY = [
@@ -116,7 +122,8 @@ def generate(today: date) -> dict[str, int]:
             factor = DEMAND_OVERRIDE.get((sku, site), SITE_FACTOR[site])
             qtys = []
             for i, mlabel in enumerate(months):
-                q = max(0, round(base * factor * (1 + slope * (i - 5)) * rng.uniform(0.85, 1.15)))
+                season = 1 + (SEASONAL_PEAK.get(sku, 1.0) - 1) * SEASON_WEIGHT.get(int(mlabel[5:7]), 0.0)
+                q = max(0, round(base * factor * season * (1 + slope * (i - 5)) * rng.uniform(0.85, 1.15)))
                 qtys.append(q)
                 if factor > 0:
                     sales_rows.append([mlabel, site, sku, q, price])

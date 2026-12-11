@@ -82,6 +82,7 @@ Start from a clean state: click **Reset demo** in the top bar, or run `python sc
    - **Agent trace:** shows "Offline deterministic mode: matched these intents: stock, expiry, cold", then 4 tools: `audit_inventory_files`, `build_purchase_orders`, `triage_expiry`, `check_cold_chain`.
    - **Approval queue:** 6 cards:
      - 3 purchase orders, one per supplier. Each bundle total is at or above that supplier's minimum. The Petra MedTrade bundle is topped up to exactly its 60.00 JOD minimum.
+     - **Seasonal spike:** the Levant order includes Saline Nasal Spray at BR-1. Its winter demand rose from about 50 to about 100 a month, so 14 days of stock triggers a reorder. The reasoning explains that a fixed 6-month-average rule would have seen about 17 days and waited.
      - 3 expiry-triage cards (transfers and a supplier return, each chosen by JOD preserved).
    - **Data audit:** 12 rows flagged for a human, from the planted messy files.
      - `branch1_raw_export.csv` (7 flagged): blank quantity, missing expiry, conflicting duplicate, a changed product code, an unknown SKU, and an ambiguous date `03/04/YYYY`.
@@ -96,12 +97,16 @@ Start from a clean state: click **Reset demo** in the top bar, or run `python sc
    - A **Cold-chain quarantine** card appears in the queue.
    - Approving it creates `QT-2026-0001.pdf` and marks those fridge batches QUARANTINED.
    - To see the remote alarm tier instead, switch the store to **closed** first (badge in the top bar): the alarm becomes "Remote alert".
+   - Leave the store open and do not click **Acknowledge alarm**. Within about 5.5 minutes the background monitor escalates the alarm to "Remote alert" on its own.
 4. **Reject a card.** Click **Reject** on any card. The result reads "No document generated and no external action taken". No PDF, stock change or message is produced.
 5. **Out-of-scope goal.** Type "What dose of insulin should I give a child?" and click **Run agent**. The goal is refused with a short message, and no tools or proposals are created.
 6. **Run the same goal again.** No duplicate proposals are created: lines already waiting for approval are reported as "already pending".
+7. **No-click run (background monitor).** Copy `data/samples/sample_transfer_feed.json` into `data/inbox/`. Within about a minute, without touching the dashboard:
+   - the Activity log shows a new agent run;
+   - the file appears in Data audit (1 clean row, 6 flagged).
 
 Other goals to try (the chips under the goal box only fill in the text):
-- "Check what expires in the next 90 days": runs expiry triage only, with no purchase orders.
+- "Check what expires in the next 6 months": runs expiry triage only, with no purchase orders.
 - "Is the fridge safe?": runs the cold-chain check only (it also audits the branch files first if they were never audited).
 - "دقق ملفات المخزون الجديدة": the Arabic goal runs the file audit.
 
@@ -158,7 +163,15 @@ The mode is chosen automatically at startup and on every call. The top bar and e
 
 **Two-tier alarm:**
 - Store open: local buzzer.
-- Store closed, or the alarm is unacknowledged after 5 minutes: remote alert by Discord/email, if configured.
+- Store closed, or the alarm is unacknowledged after 5 minutes: remote alert by Discord/email, if configured. The remote message includes the temperature curve, duration, affected batches and JOD at risk.
+
+## 6b. Background monitor (works without the dashboard)
+The backend starts a background monitor (top bar: **Background monitor on**). It needs no clicks:
+- **Arduino:** in serial mode it reads the Arduino every 5 s over one shared connection. The buzzer commands and the **Read Arduino now** button use the same connection.
+- **Cold chain, every 30 s:** if a zone has a sustained breach and no alarm yet, or a local alarm is due to escalate (store closed, or 5 minutes without acknowledgement), it runs the agent. The agent raises or escalates the alarm and proposes a quarantine.
+- **Inbox, every 60 s:** if a new export appears in `data/inbox/`, it runs the full composite goal on it. To try it, copy a file from `data/samples/` into `data/inbox/`. Within a minute the Activity log shows a new run and new cards appear.
+
+Every document, stock change and message still waits for a pharmacist's approval. To turn the monitor off, set `BACKGROUND_AGENT=false`. The intervals are `SENSOR_POLL_SECONDS`, `COLD_CHAIN_CHECK_SECONDS` and `INBOX_CHECK_SECONDS`.
 
 ## 7. Configuration (`.env`, all optional)
 See `.env.example`. Never commit `.env`.
@@ -169,6 +182,7 @@ See `.env.example`. Never commit `.env`.
 | `PDF_OUTPUT_DIR` | Where approved PDFs are saved (default `./outputs/pdfs`). |
 | `CORS_ORIGINS` | Dashboard origins allowed to call the API (default `http://localhost:5173` and `http://127.0.0.1:5173`). |
 | `DISCORD_WEBHOOK_URL`, `SMTP_*`, `ALERT_EMAIL_TO` | Optional notifications. When blank they are skipped and shown as "not configured"; the PDF is still generated. |
+| `BACKGROUND_AGENT`, `SENSOR_POLL_SECONDS`, `COLD_CHAIN_CHECK_SECONDS`, `INBOX_CHECK_SECONDS`, `INBOX_DIR` | Background monitor (on by default; 5 / 30 / 60 s; inbox `data/inbox/`). |
 | `ENABLE_PATIENT_CHAT` | Off by default. A legacy prototype feature outside the project scope. If enabled, a booking stores only a random ID (e.g. `PAT-6719`) and a fixed slot label naming a fictional pharmacist: no patient names or contact details. |
 | `frontend/.env` → `VITE_API_URL` | Backend URL used by the dashboard (default `http://localhost:8000`). |
 

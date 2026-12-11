@@ -123,3 +123,13 @@ def test_forecast_goal_uses_the_forecast_tool_only(client):
     run = client.post("/api/agent/run", json={"goal_text": "Forecast demand and days of stock"}).json()
     assert "forecast_demand" in tools_run(run) and "build_purchase_orders" not in tools_run(run)
     assert pending(client) == []  # a forecast is read-only: no proposals
+
+
+def test_seasonal_spike_is_caught_by_the_recent_burn_rate(client):
+    client.post("/api/agent/run", json={"goal_text": "Prevent stockouts at BR-1"})
+    lines = [(i, po) for po in pending(client, "PURCHASE_ORDER") for i in po["payload"]["items"]
+             if i["sku"] == "ATH-1017" and i["location"] == "BR-1"]
+    assert lines, "Saline Nasal Spray (winter spike) should be reordered"
+    item, po = lines[0]
+    assert item["trend_pct"] >= 15 and item["days_of_stock"] < 16
+    assert "fixed reorder level would have waited" in po["reasoning"]

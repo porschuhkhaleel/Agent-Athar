@@ -62,7 +62,7 @@ def enqueue(conn: sqlite3.Connection, action_type: str, payload: dict[str, Any],
 # ---------------------------------------------------------------------------
 
 def audit_inventory_files(conn: sqlite3.Connection) -> dict[str, Any]:
-    files = ingest.pending_files(conn, [config.RAW_DIR])
+    files = ingest.pending_files(conn, [config.RAW_DIR, config.INBOX_DIR])
     results = [ingest.ingest_path(conn, p) for p in files]
     open_flags = conn.execute("SELECT COUNT(*) FROM flagged_rows WHERE status = 'OPEN'").fetchone()[0]
     audited = conn.execute("SELECT COUNT(*) FROM ingested_files").fetchone()[0]
@@ -87,6 +87,16 @@ def forecast_demand(conn: sqlite3.Connection, site: str | None = None) -> dict[s
     }
 
 
+def _rising_note(line: dict[str, Any]) -> str:
+    """Explain a seasonal rise: the same stock looks safer at the 6-month average than at recent demand."""
+    avg6, rate = line.get("avg_6m") or 0, line.get("burn_rate_month") or 0
+    if line.get("trend_pct", 0) < 15 or avg6 <= 0 or rate <= 0:
+        return ""
+    at_avg6 = line["days_of_stock"] * rate / avg6
+    return (f" [demand rising: at the 6-month average of {avg6}/month this stock would look like {at_avg6:.1f} days, "
+            f"so a fixed reorder level would have waited]")
+
+
 def build_purchase_orders(conn: sqlite3.Connection, site: str | None = None) -> dict[str, Any]:
     table = demand_table(conn, site)
     pending = pending_items(conn, "PURCHASE_ORDER", "items", ("sku", "location"))
@@ -95,6 +105,7 @@ def build_purchase_orders(conn: sqlite3.Connection, site: str | None = None) -> 
     for b in res["bundles"]:
         lines = "; ".join(f"{l['sku']} @ {l['location']}: {l['on_hand']} on hand = {l['days_of_stock']} days at "
                           f"{l['burn_rate_month']}/month ({l['trend_pct']:+.1f}% trend) -> order {l['proposed_qty']}"
+                          + _rising_note(l)
                           for l in b["items"] if l["reason"] == "reorder")
         topup = (f" Bundle was {b['min_order_jod'] - sum(l['line_jod'] for l in b['items'] if l['sku'] in b['topped_up_skus']):.2f} "
                  f"short of the minimum, so {', '.join(b['topped_up_skus'])} was pulled forward.") if b["topped_up_skus"] else ""
@@ -120,7 +131,7 @@ def build_purchase_orders(conn: sqlite3.Connection, site: str | None = None) -> 
     }
 
 
-def triage_expiry(conn: sqlite3.Connection, days: int = 90, site: str | None = None) -> dict[str, Any]:
+def triage_expiry(conn: sqlite3.Connection, days: int = 180, site: str | None = None) -> dict[str, Any]:
     res = triage(conn, days, site)
     pending = pending_items(conn, "EXPIRY_TRIAGE", "near_expiry_batches", ("sku", "batch", "location"))
     skipped = [d for d in res["decisions"] if (d["sku"], d["batch"], d["location"]) in pending]
@@ -169,11 +180,17 @@ def _readings(conn: sqlite3.Connection, zone: str, limit: int = 30) -> list[dict
     return [dict(r) for r in reversed(rows)]
 
 
-def _raise_alarm(conn: sqlite3.Connection, ev: dict[str, Any], store_status: str, at_risk: float, location: str) -> dict[str, Any]:
+def _raise_alarm(conn: sqlite3.Connection, ev: dict[str, Any], store_status: str, at_risk: float, location: str,
+                 batches: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     active = conn.execute("SELECT * FROM alarms WHERE zone = ? AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1", (ev["zone"],)).fetchone()
     mode = config.sensor_mode()
+    batches = batches or []
+    listed = "; ".join(f"{b['name']} batch {b['batch']} x{b['quantity']}" for b in batches[:8])
+    more = f" (+{len(batches) - 8} more)" if len(batches) > 8 else ""
+    curve = " -> ".join(f"{t:.1f}" for t in ev.get("trajectory_c") or [])
     text = (f"[AGENT ATHAR COLD-CHAIN ALERT] {ev['zone']} at {location}: {ev['latest_temp_c']:.1f} C "
-            f"(safe {ev['limit']}), out of range for {ev['duration_min']:.0f} min. Store {store_status}. "
+            f"(safe {ev['limit']}), out of range for {ev['duration_min']:.0f} min. Temperature curve: {curve} C. "
+            f"Store {store_status}. Affected batches: {listed or 'none recorded in this zone'}{more}. "
             f"Stock at risk {at_risk:.2f} JOD. Quarantine proposal waiting for pharmacist approval.")
 
     def remote() -> dict[str, Any]:
@@ -212,7 +229,7 @@ def check_cold_chain(conn: sqlite3.Connection, zone: str | None = None, location
                 "SELECT sku, name, batch, location, quantity, expiry_date, unit_price_jod FROM inventory "
                 "WHERE storage_zone = ? AND location = ? AND status = 'ACTIVE' AND quantity > 0", (z, location))]
             at_risk = round(sum(b["quantity"] * b["unit_price_jod"] for b in batches), 2)
-            entry["alarm"] = _raise_alarm(conn, ev, store_status, at_risk, location)
+            entry["alarm"] = _raise_alarm(conn, ev, store_status, at_risk, location, batches)
             entry["jod_at_risk"] = at_risk
             if batches:
                 reasoning = (f"{z.capitalize()} at {location} has been out of range ({ev['limit']}) for {ev['breach_readings']} readings over "
@@ -258,7 +275,7 @@ TOOLS: dict[str, dict[str, Any]] = {
                        "return to the supplier (respecting the supplier return window), whichever preserves more JOD. Queues "
                        "proposals for pharmacist approval. Use for expiry / waste goals.",
         "parameters": {"type": "object", "properties": {
-            "days": {"type": "integer", "minimum": 7, "maximum": 365, "description": "Horizon in days (default 90)."},
+            "days": {"type": "integer", "minimum": 7, "maximum": 365, "description": "Horizon in days (default 180 = 6 months, as monthly audits scan 6 months ahead)."},
             "site": _SITE}},
     },
     "check_cold_chain": {

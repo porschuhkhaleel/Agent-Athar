@@ -6,7 +6,7 @@ import { Badge, ErrorNote, Icon, btn } from './ui'
 const EXAMPLES = [
   'Prevent stockouts, minimize expiry losses, and protect cold-chain integrity',
   'Prevent stockouts at BR-1',
-  'Check what expires in the next 90 days',
+  'Check what expires in the next 6 months',
   'Is the fridge safe?',
   'دقق ملفات المخزون الجديدة',
 ]

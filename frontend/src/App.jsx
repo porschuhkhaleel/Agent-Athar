@@ -30,6 +30,15 @@ function TopBar({ health, error, onStore, onReset, busy }) {
               <Badge tone="green" icon="check">Live</Badge>
               {health.mode === 'llm' ? <Badge tone="teal" icon="spark">{health.mode_label}</Badge> : <Badge tone="gray" icon="bolt">Offline deterministic mode</Badge>}
               <Badge tone={health.sensor_mode === 'serial' ? 'blue' : 'gray'} icon="thermo">Sensors: {health.sensor_label}</Badge>
+              {health.background_monitor && (
+                <span title={`Checks the cold chain every 30 s and audits files dropped in ${health.background_monitor.inbox}, even with this page closed.${
+                  health.background_monitor.last_action ? ` Last action: ${health.background_monitor.last_action}` : ''}${
+                  health.background_monitor.serial_error ? ` Arduino: ${health.background_monitor.serial_error}` : ''}`}>
+                  <Badge tone={health.background_monitor.running ? 'teal' : 'gray'} icon="clock">
+                    Background monitor {health.background_monitor.running ? 'on' : 'off'}
+                  </Badge>
+                </span>
+              )}
               <button onClick={() => onStore(open ? 'closed' : 'open')} disabled={busy}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1 ring-inset focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-700 ${
                   open ? 'bg-emerald-50 text-emerald-800 ring-emerald-600/20' : 'bg-slate-800 text-white ring-slate-800'}`}

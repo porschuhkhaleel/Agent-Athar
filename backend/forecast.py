@@ -116,7 +116,7 @@ def _line(r: dict[str, Any], qty: int, reason: str) -> dict[str, Any]:
         "sku": r["sku"], "name": r["name"], "supplier": r["supplier"], "location": r["site"],
         "proposed_qty": qty, "unit_price_jod": r["unit_price_jod"], "line_jod": round(qty * r["unit_price_jod"], 2),
         "on_hand": r["on_hand"], "days_of_stock": r["days_of_stock"], "burn_rate_month": r["burn_rate_month"],
-        "trend_pct": r["trend_pct"], "urgent": r["days_of_stock"] is not None and r["days_of_stock"] < r["lead_time_days"],
+        "trend_pct": r["trend_pct"], "avg_6m": r["avg_6m"], "urgent": r["days_of_stock"] is not None and r["days_of_stock"] < r["lead_time_days"],
         "reason": reason,
     }
 

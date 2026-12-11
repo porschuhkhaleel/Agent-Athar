@@ -118,6 +118,7 @@ table(["Layer", "What it does"], [
     ["Dashboard (React, Vite, Tailwind)", "Goal box, approval cards, agent trace, cold-chain monitor, data audit upload, activity log. Shows LLM vs offline mode and Simulator vs Arduino honestly."],
     ["API (FastAPI, Pydantic)", "Validated endpoints, localhost-only CORS, JSON errors (no 500 pages), health with mode/sensor/DB/PDF status, demo reset."],
     ["Agent (planner.py)", "Safety screen -> LLM tool-calling loop (max 8 steps) or offline intent planner; per-step fallback; every step logged with who decided it."],
+    ["Background monitor (worker.py)", "Runs without the dashboard: reads the Arduino every 5 s, checks the cold chain every 30 s (new breach or due escalation -> agent run), and runs the full goal when a new export lands in data/inbox."],
     ["Tools (tools.py)", "audit_inventory_files, forecast_demand, build_purchase_orders, triage_expiry, check_cold_chain. Real SQL and file reads; proposals deduplicated."],
     ["Execution (actions.py, pdfs.py)", "On approval: PO / transfer sheet / return notice / quarantine ticket PDFs (fpdf2), stock movements, quarantine status, Discord/e-mail."],
     ["Storage (SQLite, WAL)", "Products, suppliers, sales history, inventory, flagged rows, approval queue, documents, alarms, audit log. This is the agent's memory."],
@@ -133,20 +134,20 @@ bullets([
     "**File audit.** CSV/JSON exports with different headers, delimiters and date formats are normalised. Blank or negative quantities, unknown units, "
     "missing/impossible/ambiguous dates (03/04/2027 is never guessed), unknown or changed SKU codes, name mismatches, duplicates, unknown branches and "
     "expired stock are flagged to a human queue; only clean rows are imported.",
-    "**Forecast and bundling.** Monthly burn rate (3-month average), 3- vs 6-month trend, days of stock = (on hand + on order) / daily rate. Lines "
+    "**Forecast and bundling.** Monthly burn rate (3-month average, so autumn/winter rises count), 3- vs 6-month trend, days of stock = (on hand + on order) / daily rate. Lines "
     "below lead time + 14 days are reordered to cover lead time + 30 days, bundled per supplier and topped up with the smallest pull-forward needed "
-    "to reach the supplier minimum (50-75 JOD).",
-    "**Expiry triage.** For each batch expiring within the horizon, FEFO estimates what will sell in time; the rest is either transferred to the branch "
+    "to reach the supplier minimum (50-75 JOD). A planted seasonal spike (nasal spray, winter) is caught at 14 days of cover where a 6-month average would show 17 and wait.",
+    "**Expiry triage.** For each batch expiring within the 6-month horizon, FEFO estimates what will sell in time; the rest is either transferred to the branch "
     "that can sell it (value minus 2 JOD handling) or returned to the supplier if its return window allows (6 months / 3 months / none, at its credit %). "
     "The option preserving more JOD wins; batches with no option are held for a human.",
     "**Cold chain.** A breach needs at least 3 consecutive out-of-range readings over at least 10 minutes (fridge 2-8 C, room <= 25 C); shorter door-open "
-    "blips are ignored. Store open: local buzzer. Store closed, or unacknowledged after 5 minutes: remote alert. A quarantine proposal lists affected "
-    "batches and JOD at risk.",
+    "blips are ignored. Store open: local buzzer. Store closed, or unacknowledged after 5 minutes: remote alert with the temperature curve, "
+    "affected batches and JOD at risk, raised by the background monitor within one 30-second check. A quarantine proposal waits for approval.",
 ])
 
 h("4. Evidence (all reproducible from the README)")
 table(["Check", "Result"], [
-    ["pytest (44 tests)", "All pass: parser on planted and unseen files, bundles >= minimum, approval gate, blip vs breach, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
+    ["pytest (51 tests)", "All pass: parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
     ["scripts/selfcheck.py", "PASS: seed -> agent -> reject -> approve -> PDF on disk -> DB updated (13 checks)."],
     ["scripts/compliance_check.py", "PASS: every tool produces real DB rows or files; nothing external before Approve; Reject changes nothing; unseen pipe-delimited file flagged row by row."],
     ["Clean checkout", "Fresh clone + new virtualenv: seed, self-check, tests and frontend build all succeed following the README only."],
@@ -170,7 +171,8 @@ box("Not implemented / limitations (honest list)", [
     "Discord and e-mail dispatch are implemented but were not tested with real credentials; without them the PDF on disk is the external action.",
     "The LLM tool loop was tested with scripted model replies and with a rejected (fake) key; it was not run end-to-end against a valid key.",
     "Proposal reasoning text is generated from templates filled with real numbers in both modes; only the run summary is LLM-written in LLM mode.",
-    "Forecasting is a moving average with a trend: no seasonality or promotions. Transfer cost (2 JOD) and supplier credit rates are assumptions.",
+    "Forecasting uses a 3-month rate and a 3- vs 6-month trend: it follows a seasonal rise once it shows in recent sales, but has no year-over-year seasonal model or promotions. Transfer cost (2 JOD) and supplier credit rates are assumptions.",
+    "Differences from the Phase 1 proposal: three branches (BR-1/2/3) instead of a warehouse plus two branches; SKU codes ATH-1001..1030 instead of SKU-101..130; monthly sales rows instead of daily; dashboard in JavaScript (React) rather than TypeScript.",
     "No login: a local single-user package bound to 127.0.0.1. A real deployment needs pharmacist authentication on approvals.",
     "Store open/closed is a manual switch, not opening hours. PDFs are English only (no Arabic shaping).",
     "Arduino sketch also chirps on any single out-of-range reading as a local failsafe; the blip filter applies in the backend only.",

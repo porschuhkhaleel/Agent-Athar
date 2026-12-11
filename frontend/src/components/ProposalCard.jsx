@@ -42,7 +42,7 @@ function describe(row) {
     return {
       title: `Near-expiry stock at ${p.source_site || b[0]?.location || '-'}`,
       value: total, valueLabel: 'Stock value moved',
-      facts: [['Horizon', `${p.horizon_days || 90} days`], ['Rule', 'Transfer vs return chosen by JOD preserved']],
+      facts: [['Horizon', `${p.horizon_days || 180} days`], ['Rule', 'Transfer vs return chosen by JOD preserved']],
       columns: ['Item / batch', 'Expiry', 'Action', 'Qty', 'Value'],
       lines: b.map((x) => ({
         key: `${x.sku}/${x.batch}/${x.action}`, qty: x.quantity, qtyField: 'quantity',

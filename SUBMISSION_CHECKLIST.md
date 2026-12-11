@@ -43,8 +43,27 @@ python -m pytest -q tests
 - The audit found and fixed 2 problems: (a) a junk `,,,,` row fooled delimiter detection; (b) "Forecast demand" goals did not call the forecast tool offline.
 
 **6. Clean-machine test.**
-- Fresh `git clone` into a new folder with a new virtualenv. Following the README: seed OK, `selfcheck` PASS, 44/44 tests passed, `npm ci` + `npm run build` OK.
+- Fresh `git clone` into a new folder with a new virtualenv. Following the README: seed OK, `selfcheck` PASS, 44/44 tests passed at the time (now 51), `npm ci` + `npm run build` OK.
 - `run.bat`: the version checks and the port check work. It stopped with a clear message because port 5173 was taken by another project on this machine. The full start (two server windows) was **not** run by Claude.
+
+## Check against the Phase 1 proposal (Dec 11)
+
+| Proposal promise | Status |
+|---|---|
+| Goal-driven agent: one composite goal decomposed into audit, forecast, expiry triage, cold chain; the LLM chooses tools | Done (LLM mode plus an offline fallback) |
+| Loop keeps working without the UI (incoming files, live sensors) | **Added Dec 11:** background monitor (Arduino every 5 s, cold chain every 30 s, `data/inbox/` every 60 s). Tested live with no clicks. |
+| Audit: blank qty, missing expiry, mixed dates, duplicate SKUs, changed codes, "30 boxes", "Dec 22, 2026"; never guessed | Done |
+| Forecast: monthly burn rate, 3- vs 6-month trend, days of stock, bundle to the minimum (>= 50 JOD) | Done |
+| Autumn/winter demand shift; planted "seasonal spike" scenario | **Added Dec 11:** seasonal uplift on 3 items; nasal spray spike caught (test included) |
+| Expiry triage over a 6-month horizon; transfer vs return by JOD preserved; 6 / 3 / no return windows | Done. **Default horizon changed from 90 to 180 days on Dec 11.** |
+| Cold chain: door blips ignored; 2-tier alarm (buzzer if open; remote if closed or unacknowledged) | Done. Unacknowledged escalation now fires without any click. |
+| Remote alarm: temperature curve, duration, affected batches, JOD at risk | **Message completed Dec 11.** Not sent for real (no Discord/SMTP credentials). |
+| Approval card: item, SKU, qty, expiry, supplier policy, JOD, sensor reading, reasoning, Approve / Edit / Reject | Done |
+| PDFs (order, transfer, return, quarantine) plus email/Discord plus SQLite commit | Done. Email/Discord untested without credentials. |
+| No medical advice / no personal data / no irreversible action without approval | Done (tests and the compliance check) |
+| Arduino DHT11 + buzzer over serial | Code done; **not tested on a physical board** |
+| Data: WH-MAIN + BR-1 + BR-2, SKU-101..130, daily sales rows, 12-row messy files | **Different:** BR-1/2/3, ATH-1001..1030, monthly rows, ~60-row messy files. Listed honestly in the technical PDF. Team decision whether to align. |
+| Dashboard in React + TypeScript | **Different:** React in JavaScript. Listed in the technical PDF. |
 
 ## Deliverables
 

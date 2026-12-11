@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import threading
 import time
 from typing import Any
 
@@ -62,39 +63,84 @@ def evaluate_zone(readings: list[dict[str, Any]], zone: str) -> dict[str, Any]:
                       f"(needs {SUSTAINED_READINGS} readings and {SUSTAINED_MINUTES:.0f} min). Treated as a door blip for now."}
 
 
-def read_serial_batch(port: str, baudrate: int = 9600, count: int = 3, timeout_s: float = 2.0) -> dict[str, Any]:
-    """Read JSON lines from the Arduino. Returns {"samples": [...], "error": str|None}. Never raises."""
-    try:
+class SerialLink:
+    """One persistent connection to the Arduino.
+
+    A COM port can only be open once, and the board resets every time the port is opened, so readings,
+    BUZZ_ON and BUZZ_OFF all share this single connection. Never raises.
+    """
+
+    def __init__(self) -> None:
+        self._ser: Any = None
+        self._key: tuple[str, int] | None = None
+        self._lock = threading.Lock()
+        self.last_error: str | None = None
+
+    def _ensure(self, port: str, baudrate: int) -> None:
+        if self._ser is not None and self._key == (port, baudrate):
+            return
+        self._close()
         import serial  # type: ignore
-    except ImportError:
-        return {"samples": [], "error": "pyserial is not installed"}
+        self._ser = serial.Serial(port, baudrate, timeout=1)
+        self._key = (port, baudrate)
+        time.sleep(2.0)  # the board resets when the port opens
+
+    def _close(self) -> None:
+        try:
+            if self._ser is not None:
+                self._ser.close()
+        except Exception:
+            pass
+        self._ser, self._key = None, None
+
+    def read_sample(self, port: str, baudrate: int) -> dict[str, Any] | None:
+        """Read one line; return it if it is a reading packet, else None."""
+        with self._lock:
+            try:
+                self._ensure(port, baudrate)
+                raw = self._ser.readline().decode("utf-8", errors="ignore").strip()
+                self.last_error = None
+            except Exception as exc:  # port missing, permission denied, unplugged, pyserial missing
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                self._close()
+                return None
+        if not raw:
+            return None
+        try:
+            item = json.loads(raw)
+        except json.JSONDecodeError:
+            return None  # partial line on connect
+        return item if isinstance(item, dict) and "temp_c" in item else None
+
+    def write(self, port: str, baudrate: int, command: str) -> dict[str, Any]:
+        with self._lock:
+            try:
+                self._ensure(port, baudrate)
+                self._ser.write((command + "\n").encode("ascii"))
+                self._ser.flush()
+                return {"ok": True, "command": command, "port": port}
+            except Exception as exc:
+                self._close()
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                return {"ok": False, "command": command, "port": port, "error": self.last_error}
+
+
+LINK = SerialLink()
+
+
+def read_serial_batch(port: str, baudrate: int = 9600, count: int = 3, timeout_s: float = 2.0) -> dict[str, Any]:
+    """Read `count` JSON readings from the Arduino. Returns {"samples": [...], "error": str|None}. Never raises."""
     samples: list[dict[str, Any]] = []
-    try:
-        with serial.Serial(port, baudrate, timeout=timeout_s) as ser:
-            deadline = time.monotonic() + max(5.0, count * 6.0 + 2.0)
-            while len(samples) < count and time.monotonic() < deadline:
-                raw = ser.readline().decode("utf-8", errors="ignore").strip()
-                if not raw:
-                    continue
-                try:
-                    item = json.loads(raw)
-                except json.JSONDecodeError:
-                    continue  # partial line on connect
-                if isinstance(item, dict) and "temp_c" in item:
-                    samples.append(item)
-    except Exception as exc:  # port missing, permission denied, unplugged
-        return {"samples": samples, "error": f"{type(exc).__name__}: {exc}"}
+    deadline = time.monotonic() + max(5.0, count * 6.0 + 2.0)
+    while len(samples) < count and time.monotonic() < deadline:
+        item = LINK.read_sample(port, baudrate)
+        if item:
+            samples.append(item)
+        elif LINK.last_error:
+            return {"samples": samples, "error": LINK.last_error}
     return {"samples": samples, "error": None if samples else "no readings received before timeout"}
 
 
 def send_serial_command(port: str, baudrate: int, command: str) -> dict[str, Any]:
-    """Send BUZZ_ON / BUZZ_OFF to the Arduino sketch. Never raises."""
-    try:
-        import serial  # type: ignore
-        with serial.Serial(port, baudrate, timeout=2) as ser:
-            time.sleep(2.0)  # the board resets when the port opens
-            ser.write((command + "\n").encode("ascii"))
-            ser.flush()
-        return {"ok": True, "command": command, "port": port}
-    except Exception as exc:
-        return {"ok": False, "command": command, "port": port, "error": f"{type(exc).__name__}: {exc}"}
+    """Send BUZZ_ON / BUZZ_OFF to the Arduino sketch over the shared connection. Never raises."""
+    return LINK.write(port, baudrate, command)

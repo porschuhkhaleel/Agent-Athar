@@ -26,6 +26,8 @@ from backend.planner import run_agent
 from backend.seed import ensure_seeded, reset_demo
 from backend.telemetry import read_serial_batch, send_serial_command
 from backend.tools import cold_chain_status
+from backend import worker
+from backend.worker import Monitor, store_serial_samples
 
 DB_PATH = config.db_path()
 init_db(DB_PATH)
@@ -33,6 +35,19 @@ ensure_seeded(DB_PATH)
 config.pdf_dir().mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Agent Athar API", version="1.0.0")
+MONITOR = Monitor(DB_PATH)
+
+
+@app.on_event("startup")
+def _start_monitor() -> None:
+    config.INBOX_DIR.mkdir(parents=True, exist_ok=True)
+    if worker.enabled():
+        MONITOR.start()
+
+
+@app.on_event("shutdown")
+def _stop_monitor() -> None:
+    MONITOR.stop()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.cors_origins(),
@@ -145,6 +160,7 @@ def health_check() -> dict[str, Any]:
         "integrations": {"discord": "configured" if config.discord_configured() else "not configured",
                          "email": "configured" if config.email_configured() else "not configured"},
         "patient_chat_enabled": config.patient_chat_enabled(),
+        "background_monitor": {**MONITOR.status, "enabled": worker.enabled(), "inbox": "data/inbox"},
     }
 
 
@@ -290,14 +306,7 @@ def poll_sensor(body: PollSensorInput) -> dict[str, Any]:
     if not res["samples"]:
         raise HTTPException(status_code=503, detail=f"No readings from Arduino on {port}: {res['error']}")
     with db_session(DB_PATH) as c:
-        store = get_state(c, "store_status", "open")
-        for s in res["samples"]:
-            t = float(s["temp_c"])
-            if not -40 <= t <= 80:
-                continue  # impossible value: ignore the sample
-            c.execute("INSERT INTO sensor_readings (zone, temp_c, humidity_pct, store_status, source_mode, recorded_at, location) "
-                      "VALUES (?, ?, ?, ?, 'serial', ?, 'BR-1')",
-                      (str(s.get("zone") or "fridge"), t, float(s.get("humidity_pct") or 0), store, _now_iso()))
+        store_serial_samples(c, res["samples"])
     out = run_agent(DB_PATH, "Sensor event: check fridge temperature (cold chain)", "sensor_event")
     out["serial_samples"] = res["samples"]
     return out

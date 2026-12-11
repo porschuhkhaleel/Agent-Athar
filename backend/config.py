@@ -28,6 +28,7 @@ RAW_DIR = BASE_DIR / "data" / "raw"
 UPLOAD_DIR = BASE_DIR / "data" / "uploads"
 SEED_DIR = BASE_DIR / "data" / "seed"
 SAMPLES_DIR = BASE_DIR / "data" / "samples"
+INBOX_DIR = Path(os.getenv("INBOX_DIR") or BASE_DIR / "data" / "inbox")  # drop new exports here; the background monitor audits them
 
 
 def sensor_mode() -> str:
