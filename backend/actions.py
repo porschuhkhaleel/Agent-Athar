@@ -15,7 +15,7 @@ import sqlite3
 from typing import Any
 
 from backend import config
-from backend.notifier import send_discord_alert, send_email_alert
+from backend.notifier import send_discord_files, send_email_alert
 from backend.pdfs import RED, SOFT_RED, DocSpec, jod, render_document, to_amman
 
 APPROVER_LABEL = "Pharmacist on duty"
@@ -241,7 +241,9 @@ def _execute_purchase_order(conn, approval_id, lines, reasoning, approved_at) ->
             ("Supplier", supplier),
             ("Supplier minimum order", f"{jod(minimum)} JOD"),
             ("Lead time", f"{sup['lead_time_days']} days" if sup["lead_time_days"] else "Not on file"),
-            ("Supplier return window", f"{sup['return_window_months']} months" if sup["return_window_months"] else "Not on file"),
+            ("Supplier return window", "Not on file" if sup["return_window_months"] is None
+             else "None (supplier accepts no returns)" if sup["return_window_months"] == 0
+             else f"{sup['return_window_months']} months"),
             ("Deliver to", ", ".join(locations)),
             ("Bundle", f"{len(group)} line(s), {sum(l['proposed_qty'] for l in group)} units"),
         ]
@@ -421,13 +423,15 @@ def execute_approved(conn: sqlite3.Connection, approval_id: int, action_type: st
 
 
 def dispatch(approval_id: int, action_type: str, documents: list[dict[str, Any]]) -> dict[str, Any]:
-    """Post the summary to Discord and email the PDFs. Skips cleanly if not configured."""
+    """Send the already generated PDFs out: Discord (as attachments) and email. Each channel is independent and
+    skips cleanly if not configured. The PDFs are never regenerated here; the in-app link does not depend on this."""
     if not documents:
         return {"discord": {"status": "SKIPPED_NO_DOCUMENTS"}, "email": {"status": "SKIPPED_NO_DOCUMENTS"}}
     lines = [f"- {d['doc_id']} ({d['doc_type'].replace('_', ' ').title()}): {jod(d['total_jod'])} JOD" for d in documents]
-    text = f"[AGENT ATHAR] Proposal #{approval_id} ({action_type}) approved by pharmacist.\n" + "\n".join(lines)
+    text = (f"[AGENT ATHAR] Proposal #{approval_id} ({action_type}) approved by pharmacist at {to_amman(None)}.\n"
+            + "\n".join(lines) + "\nSynthetic demo data. No medical advice.")
     return {
-        "discord": send_discord_alert(text),
+        "discord": send_discord_files(text, [d["path"] for d in documents]),
         "email": send_email_alert(
             f"Agent Athar: approved {action_type} #{approval_id}", text,
             attachment_paths=[d["path"] for d in documents],

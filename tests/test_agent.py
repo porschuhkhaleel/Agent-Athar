@@ -156,3 +156,26 @@ def test_demo_data_matches_the_phase1_proposal(client):
         assert sites == {"WH-MAIN", "BR-1", "BR-2"}
     finally:
         conn.close()
+
+
+def _real_groq_key():
+    from dotenv import dotenv_values
+    from backend import config
+    return (dotenv_values(config.BASE_DIR / ".env").get("GROQ_API_KEY") or "").strip()
+
+
+@pytest.mark.skipif(not _real_groq_key(), reason="no GROQ_API_KEY in .env (the system works without one)")
+def test_real_key_gives_the_same_proposals_as_offline(client, monkeypatch):
+    """Live check with the key from .env (never printed). The model is really called; whether it finishes or a step
+    falls back (rate limit, timeout), the run completes with the same proposals as offline mode."""
+    client.post("/api/agent/run", json={"goal_text": COMPOSITE})
+    offline = proposal_signature(client)
+    client.post("/api/demo/reset")
+    key = _real_groq_key()
+    monkeypatch.setenv("GROQ_API_KEY", key)
+    monkeypatch.setenv("GROQ_MODEL", "")  # the code default (a model this key can use)
+    assert client.get("/health").json()["mode"] == "llm"
+    run = client.post("/api/agent/run", json={"goal_text": COMPOSITE}).json()
+    assert run["mode_detail"].startswith("LLM mode (groq/")
+    assert key not in json.dumps(run) and key not in client.get("/health").text
+    assert proposal_signature(client) == offline

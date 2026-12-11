@@ -15,13 +15,14 @@ import httpx
 
 TIMEOUT_S = 15.0
 MAX_RETRIES = 1
+MAX_RATE_LIMIT_WAIT_S = 20.0  # on HTTP 429, wait what the provider asks (capped), then the single retry
 
 PROVIDERS = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
         "key_env": "GROQ_API_KEY",
         "model_env": "GROQ_MODEL",
-        "default_model": "llama-3.3-70b-versatile",
+        "default_model": "openai/gpt-oss-120b",
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -74,6 +75,21 @@ def _scrub(text: str, key: str) -> str:
     return re.sub(r"(key=|Bearer\s+)[A-Za-z0-9_\-\.]+", r"\1***", text)[:300]
 
 
+def _retry_after(resp: httpx.Response) -> float:
+    """Seconds the provider asks us to wait (Retry-After header or 'try again in 7.5s' in the body), capped."""
+    wait = 1.0
+    try:
+        if resp.headers.get("retry-after"):
+            wait = float(resp.headers["retry-after"])
+        else:
+            m = re.search(r"try again in (?:(\d+)m)?([\d.]+)(ms|s)", resp.text)
+            if m:
+                wait = float(m.group(1) or 0) * 60 + float(m.group(2)) / (1000 if m.group(3) == "ms" else 1)
+    except ValueError:
+        pass
+    return max(0.5, min(wait, MAX_RATE_LIMIT_WAIT_S))
+
+
 def chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None,
          max_tokens: int = 600) -> dict[str, Any]:
     """One chat-completions call. Returns the assistant message dict. Raises LLMUnavailable."""
@@ -84,7 +100,10 @@ def chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = No
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
+    if "gpt-oss" in cfg["model"]:
+        body["reasoning_effort"] = "low"  # reasoning models: keep hidden reasoning short (token budget, speed)
     last_err = "unknown error"
+    wait = 1.0
     for attempt in range(MAX_RETRIES + 1):
         try:
             resp = httpx.post(
@@ -95,8 +114,9 @@ def chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = No
             )
             if resp.status_code >= 400:
                 last_err = f"HTTP {resp.status_code}: {_scrub(resp.text, cfg['key'])}"
-                if resp.status_code in (400, 401, 403, 404):
-                    break  # bad key / bad request: retrying will not help
+                if resp.status_code in (401, 403, 404) or (resp.status_code == 400 and "tool_use_failed" not in resp.text):
+                    break  # bad key / bad request: retrying will not help (a malformed model tool call may: retry once)
+                wait = _retry_after(resp) if resp.status_code == 429 else 1.0
             else:
                 msg = resp.json()["choices"][0]["message"]
                 if not isinstance(msg, dict):
@@ -105,5 +125,6 @@ def chat(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = No
         except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
             last_err = f"{type(exc).__name__}: {_scrub(str(exc), cfg['key'])}"
         if attempt < MAX_RETRIES:
-            time.sleep(1.0)
+            time.sleep(wait)
+            wait = 1.0
     raise LLMUnavailable(last_err)

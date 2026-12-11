@@ -94,7 +94,7 @@ Start from a clean state: click **Reset demo** in the top bar, or run `python sc
 2. **Approve a purchase order.** Click **Approve** on the Petra MedTrade order.
    - The card moves to "Recent decisions" with status **Approved**, the Amman time, and a link **PO-2026-0001.pdf**.
    - The file is at `outputs/pdfs/PO-2026-0001.pdf`.
-   - Discord and email show "not configured" unless you set them in `.env`.
+   - The card shows `In-app PDF: available · Discord: Not configured` (or `Sent` when `DISCORD_WEBHOOK_URL` is set, with the PDF attached in your Discord channel).
 3. **Simulate a fridge failure.** Click **Simulate fridge failure** in the Cold-chain monitor (store open).
    - A red alarm banner appears: "15 min out of range (8.9 → … °C)", with the JOD at risk and "Local buzzer (store open)".
    - A **Cold-chain quarantine** card appears in the queue.
@@ -149,9 +149,29 @@ The mode is chosen automatically at startup and on every call. The top bar and e
 | Who picks the tools | the LLM, through tool calling (max 8 steps, invalid calls rejected and logged) | keyword and intent rules in English and Arabic |
 | Tools and documents | identical | identical |
 
-- LLM calls time out after 15 seconds and are retried once.
+**The system works fully without any key or webhook.** Judges and new machines need no account: offline mode creates the same proposals and the same PDFs.
+
+- LLM calls time out after 15 seconds and are retried at most once. On a rate limit (HTTP 429) the retry waits the time the provider asks for (at most 20 s).
 - If the LLM fails in the middle of a run, the remaining tools run offline. The trace says so ("LLM failed mid-run → offline").
+- **Scope guard:** if the goal names no site or zone, a site or zone the model adds is dropped (shown in the trace), so the model cannot narrow the goal.
+- **Coverage check:** after the model finishes, any tool the goal needs that did not run at the goal's scope runs deterministically, labelled "coverage check" in the trace. The proposals are therefore the same in both modes (tested, including a live test that runs only when a key is in `.env`).
+- The model chooses the tools and writes the run summary. Each proposal's reasoning text is built from templates filled with the real numbers, in both modes, so no figure on a card or PDF comes from the model.
+- Groq default model: `openai/gpt-oss-120b` (supports tool calling). Set `GROQ_MODEL` in `.env` to change it. The free tier allows about 8,000 tokens a minute, so two full runs within the same minute may fall back to offline for the second.
 - Keys are never logged and never sent to the dashboard.
+
+### PDF delivery: in-app and Discord
+
+On **Approve** (or **Edit**, which approves the edited version) the PDF is generated **once**, saved in `outputs/pdfs/`, and its document ID and path are stored in the database. It then goes out on two independent channels:
+
+| Channel | How | When it is not available |
+|---|---|---|
+| In-app (always) | the PDF link on the card, `GET /api/documents/{doc_id}` and `GET /api/approvals/{id}/pdf` | never: this is the guaranteed channel |
+| Discord (optional) | the same PDF file posted as a real attachment to `DISCORD_WEBHOOK_URL`, with the document ID, type, total JOD and Amman time | the card shows `Discord: Not configured` or `Failed: <reason>`; the approval and the in-app PDF still complete |
+
+- Nothing is sent while a proposal is pending, on **Reject**, or on a second **Approve** (that returns 409).
+- Files over 8 MB are not sent to Discord. On Discord HTTP 429 the send waits the requested time and retries once.
+- The webhook URL is a secret: it is never logged or returned by the API.
+- To test your webhook: `python scripts/test_discord.py` sends one labelled sample PDF and prints PASS/FAIL, or "skipped" when no webhook is set.
 
 ## 6. Sensors: simulated vs Arduino
 

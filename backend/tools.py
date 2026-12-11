@@ -250,7 +250,7 @@ def check_cold_chain(conn: sqlite3.Connection, zone: str | None = None, location
 # Registry (names, descriptions and JSON schemas the LLM sees)
 # ---------------------------------------------------------------------------
 
-_SITE = {"type": "string", "enum": SITES, "description": "Site code (WH-MAIN warehouse, BR-1, BR-2). Omit for all sites."}
+_SITE = {"type": "string", "enum": SITES, "description": "Site code (WH-MAIN warehouse, BR-1, BR-2). Omit for all sites; set it only when the goal names a site."}
 TOOLS: dict[str, dict[str, Any]] = {
     "audit_inventory_files": {
         "fn": audit_inventory_files,
@@ -290,9 +290,8 @@ TOOLS: dict[str, dict[str, Any]] = {
 def openai_tool_schemas() -> list[dict[str, Any]]:
     schemas = [{"type": "function", "function": {"name": n, "description": t["description"], "parameters": t["parameters"]}}
                for n, t in TOOLS.items()]
-    schemas.append({"type": "function", "function": {
-        "name": "finish", "description": "Call when the goal is handled. Give a 1-3 sentence summary using only numbers from tool results.",
-        "parameters": {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"]}}})
+    # No "finish" tool: the model ends by replying in plain text (some models mis-name a finish call, which the
+    # provider rejects). The loop still accepts a "finish" call from models that make one.
     return schemas
 
 

@@ -98,10 +98,11 @@ function buildEdited(row, edits) {
 }
 
 function dispatchText(d) {
-  if (!d) return 'not sent'
-  if (d.status === 'SENT') return 'sent'
-  if (String(d.status || '').startsWith('SKIPPED')) return 'not configured'
-  return 'failed'
+  if (!d) return 'Not sent'
+  if (d.label) return d.label // Sent / Not configured / Failed: reason
+  if (d.status === 'SENT') return 'Sent'
+  if (String(d.status || '').startsWith('SKIPPED')) return 'Not configured'
+  return 'Failed'
 }
 
 export default function ProposalCard({ row, onDone }) {
@@ -244,7 +245,7 @@ export default function ProposalCard({ row, onDone }) {
           )}
           {result?.dispatch && (
             <p className="mt-2 text-xs text-slate-500">
-              Discord: {dispatchText(result.dispatch.discord)} · Email: {dispatchText(result.dispatch.email)}
+              In-app PDF: available · Discord: {dispatchText(result.dispatch.discord)} · Email: {dispatchText(result.dispatch.email)}
               {result.stock_changes?.length ? ` · ${result.stock_changes.length} stock change(s) recorded` : ''}
             </p>
           )}

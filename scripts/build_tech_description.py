@@ -120,7 +120,7 @@ table(["Layer", "What it does"], [
     ["Agent (planner.py)", "Safety screen -> LLM tool-calling loop (max 8 steps) or offline intent planner; per-step fallback; every step logged with who decided it."],
     ["Background monitor (worker.py)", "Runs without the dashboard: reads the Arduino every 5 s, checks the cold chain every 30 s (new breach or due escalation -> agent run), and runs the full goal when a new export lands in data/inbox."],
     ["Tools (tools.py)", "audit_inventory_files, forecast_demand, build_purchase_orders, triage_expiry, check_cold_chain. Real SQL and file reads; proposals deduplicated."],
-    ["Execution (actions.py, pdfs.py)", "On approval: PO / transfer sheet / return notice / quarantine ticket PDFs (fpdf2), stock movements, quarantine status, Discord/e-mail."],
+    ["Execution (actions.py, pdfs.py)", "On approval: PO / transfer sheet / return notice / quarantine ticket PDFs (fpdf2), stock movements, quarantine status. The one PDF goes out in-app (always) and to Discord as an attachment (if configured)."],
     ["Storage (SQLite, WAL)", "Products, suppliers, sales history, inventory, flagged rows, approval queue, documents, alarms, audit log. This is the agent's memory."],
     ["Sensor node (Arduino)", "DHT11 + buzzer sketch, JSON over serial at 9600 baud; BUZZ_ON / BUZZ_OFF commands. Simulator is the default."],
 ], (45, 135))
@@ -130,7 +130,7 @@ bullets([
     "**Goal -> plan.** A safety screen refuses medical and off-topic goals with no tool calls. In **LLM mode** (Groq, Gemini or OpenRouter key present) the model "
     "receives tool schemas and chooses the next tool; unknown tools and invalid arguments are rejected and logged. In **offline mode** (no key, bad key, timeout, "
     "rate limit) keyword intents in English and Arabic map the goal to tools, e.g. \"check expiry only\" never creates purchase orders. If the LLM fails mid-run, "
-    "the remaining tools run offline and the trace says so. Calls time out after 15 s with one retry.",
+    "the remaining tools run offline and the trace says so. Calls time out after 15 s with one retry. A scope guard and a coverage check keep the model's run at the goal's scope.",
     "**File audit.** CSV/JSON exports with different headers, delimiters and date formats are normalised. Blank or negative quantities, unknown units, "
     "missing/impossible/ambiguous dates (03/04/2027 is never guessed), unknown or changed SKU codes, name mismatches, duplicates, unknown branches and "
     "expired stock are flagged to a human queue; only clean rows are imported.",
@@ -147,7 +147,7 @@ bullets([
 
 h("4. Evidence (all reproducible from the README)")
 table(["Check", "Result"], [
-    ["pytest (52 tests)", "All pass: parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
+    ["pytest (60 tests)", "All pass: PDF delivery in-app + Discord (sent once; none on reject/re-approve; in-app works when Discord fails), live Groq key vs offline parity, parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
     ["scripts/selfcheck.py", "PASS: seed -> agent -> reject -> approve -> PDF on disk -> DB updated (13 checks)."],
     ["scripts/compliance_check.py", "PASS: every tool produces real DB rows or files; nothing external before Approve; Reject changes nothing; unseen pipe-delimited file flagged row by row."],
     ["Clean checkout", "Fresh clone + new virtualenv: seed, self-check, tests and frontend build all succeed following the README only."],
@@ -168,8 +168,9 @@ p("The Arduino sketch (DHT11 on pin 2, buzzer on pin 8) and the serial code path
 box("Not implemented / limitations (honest list)", [
     "No goods-receipt step: an approved purchase order counts as \"on order\" for 30 days instead of being received into stock.",
     "Uploading a file adds batches; there is no full stocktake reconciliation that replaces a branch's stock.",
-    "Discord and e-mail dispatch are implemented but were not tested with real credentials; without them the PDF on disk is the external action.",
-    "The LLM tool loop was tested with scripted model replies and with a rejected (fake) key; it was not run end-to-end against a valid key.",
+    "E-mail dispatch is implemented but was not tested with real SMTP credentials. Discord (PDF attached) was tested end-to-end on Dec 11 with a real webhook.",
+    "LLM mode was run end-to-end with a real Groq key (openai/gpt-oss-120b): the model picks tools and writes the run summary. The model tends to narrow goals to one site, "
+    "so a scope guard and a coverage check keep its proposals identical to offline mode. Free-tier rate limits (8,000 tokens/min) can push a second run in the same minute to offline.",
     "Proposal reasoning text is generated from templates filled with real numbers in both modes; only the run summary is LLM-written in LLM mode.",
     "Forecasting uses a 3-month rate and a 3- vs 6-month trend: it follows a seasonal rise once it shows in recent sales, but has no year-over-year seasonal model or promotions. Transfer cost (2 JOD) and supplier credit rates are assumptions.",
     "Differences from the Phase 1 proposal: sales rows are dated twice a month (720 rows) rather than per transaction; the dashboard is React in JavaScript rather than TypeScript; a branch that is short does not first pull from WH-MAIN (it gets a purchase order).",

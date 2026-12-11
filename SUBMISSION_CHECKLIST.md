@@ -59,7 +59,7 @@ python -m pytest -q tests
 | Cold chain: door blips ignored; 2-tier alarm (buzzer if open; remote if closed or unacknowledged) | Done. Unacknowledged escalation now fires without any click. |
 | Remote alarm: temperature curve, duration, affected batches, JOD at risk | **Message completed Dec 11.** Not sent for real (no Discord/SMTP credentials). |
 | Approval card: item, SKU, qty, expiry, supplier policy, JOD, sensor reading, reasoning, Approve / Edit / Reject | Done |
-| PDFs (order, transfer, return, quarantine) plus email/Discord plus SQLite commit | Done. Email/Discord untested without credentials. |
+| PDFs (order, transfer, return, quarantine) plus email/Discord plus SQLite commit | Done. Discord (PDF attached) tested live Dec 11; email untested (no SMTP credentials). |
 | No medical advice / no personal data / no irreversible action without approval | Done (tests and the compliance check) |
 | Arduino DHT11 + buzzer over serial | Code done; **not tested on a physical board** |
 | Data: WH-MAIN + BR-1 + BR-2 (65/35), SKU-101..130, 720 sales rows, 90-row inventory, 12-row messy files | **Aligned Dec 11.** Sales rows are dated twice a month (still 720 rows). Covered by a test. |
@@ -82,8 +82,10 @@ The mandatory list below is taken from `CLAUDE.md`. **Confirm it against the off
 - [ ] **Merge and push.** Claude did not push anything. All work is on branch `p0-hygiene-pdf-approvals`; merge to `main` and push.
 - [ ] **Run `run.bat` once yourself** on a machine where ports 8000 and 5173 are free.
 - [ ] **Arduino:** flash `hardware/athar_sensor_node.ino`, set `SENSOR_MODE=serial` and `SERIAL_PORT`, then click **Read Arduino now**. Afterwards, update the "Live serial test" line in the README and the technical PDF (`scripts/build_tech_description.py`).
-- [ ] **Optional real-key test:** put a Groq key in `.env`, run the agent once, and check that the trace says "decided by llm". If it works, update the limitation line about the LLM loop in the technical PDF.
-- [ ] **Optional Discord/e-mail test** with real credentials in `.env`.
+- [x] **Real-key test (Dec 11):** a full run in LLM mode with Groq `openai/gpt-oss-120b`; the trace shows "by=llm", and the summary was written by the model.
+- [ ] **Change `GROQ_MODEL` in your `.env`** to `openai/gpt-oss-120b` (or delete the line). Your current value, `llama-3.3-70b-versatile`, returns 404 for this key, so the app silently runs offline.
+- [x] **Discord test (Dec 11):** the approved PO PDF arrived as an attachment (HTTP 200). Re-check any time with `python scripts/test_discord.py`.
+- [ ] **Optional e-mail test** with real SMTP credentials in `.env`.
 - [ ] **Key rotation:** no keys leaked, so none needed. Still, never commit `.env`.
 - [ ] **Team-leader decision:** keep or delete the legacy patient chat (`backend/agents.py`, `PatientKiosk.jsx`). It is currently disabled, not deleted.
 - [ ] **Pre-recording check:** run `python scripts/selfcheck.py` right before recording; it should print `RESULT: PASS`.

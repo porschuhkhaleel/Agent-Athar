@@ -115,7 +115,14 @@ def _args_for(tool: str, params: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in params.items() if k in allowed}
 
 
-def _short(obj: Any, limit: int = 3500) -> str:
+def _not_yet_covered(trace: list, plan: list[str], params: dict[str, Any]) -> list[str]:
+    """Plan tools that have not run with the scope the goal asks for (the model may skip one or narrow it to a site).
+    Re-running a tool is safe: proposals are deduplicated."""
+    done = {(s["tool"], json.dumps(s.get("args") or {}, sort_keys=True)) for s in trace if s["kind"] == "tool"}
+    return [t for t in plan if (t, json.dumps(_args_for(t, params), sort_keys=True)) not in done]
+
+
+def _short(obj: Any, limit: int = 1500) -> str:
     s = json.dumps(obj, default=str, ensure_ascii=False)
     return s if len(s) <= limit else s[:limit] + "...(truncated)"
 
@@ -159,9 +166,10 @@ def _offline_summary(goal: str, trace: list, proposals: list) -> str:
 SYSTEM_PROMPT = (
     "You are Agent Athar, an autonomous pharmacy SUPPLY agent for Jordanian pharmacies (central warehouse WH-MAIN, branches BR-1 and BR-2). "
     "Decompose the pharmacist's goal and call only the tools that goal needs, one or a few at a time. "
+    "Leave the site argument out (all sites) unless the goal itself names a site or branch. "
     "Call audit_inventory_files first when the goal depends on current stock. Tools only create proposals; a pharmacist "
     "approves them later, so never claim anything was ordered, moved or quarantined. Never give medical advice "
-    "(dosage, treatment, alternatives) and never discuss patients. When done, call finish with a short summary that uses "
+    "(dosage, treatment, alternatives) and never discuss patients. When done, stop calling tools and reply with a 1-3 sentence plain-text summary that uses "
     "only numbers present in tool results."
 )
 
@@ -211,7 +219,11 @@ def run_agent(db_path: str, goal_text: str | None = None, trigger_type: str = "g
                         else:
                             try:
                                 args = validate_args(name, raw_args)
+                                # Scope guard: the model may not narrow the goal. A site or zone the goal does not name is dropped.
+                                dropped = {k: args.pop(k) for k in ("site", "zone") if k in args and k not in params}
                                 content = _short(_exec(conn, name, args, "llm", trace, proposals))
+                                if dropped:
+                                    trace[-1]["scope_guard"] = f"dropped {dropped}: the goal does not name a site/zone, so all are covered"
                             except ValueError as exc:
                                 content = f"error: {exc}"
                                 trace.append({"step": len(trace) + 1, "kind": "rejected_call", "tool": name, "args": raw_args,
@@ -223,9 +235,8 @@ def run_agent(db_path: str, goal_text: str | None = None, trigger_type: str = "g
                     trace.append({"step": len(trace) + 1, "kind": "note", "decided_by": "planner",
                                   "message": f"Stopped after the {MAX_STEPS}-step cap."})
             except LLMUnavailable as exc:
-                done = {s["tool"] for s in trace if s["kind"] == "tool"}
-                remaining = [t for t in plan if t not in done]
-                mode = "llm_fallback" if done else "offline"
+                remaining = _not_yet_covered(trace, plan, params)
+                mode = "llm_fallback" if any(s.get("decided_by") == "llm" for s in trace) else "offline"
                 detail = f"{status['label']} failed ({exc}); continued in Offline deterministic mode"
                 trace.append({"step": len(trace) + 1, "kind": "fallback", "decided_by": "planner",
                               "message": f"LLM unavailable: {exc}. Offline mode: matched these intents: {', '.join(intents)}. "
@@ -233,6 +244,16 @@ def run_agent(db_path: str, goal_text: str | None = None, trigger_type: str = "g
                 for t in remaining:
                     _exec(conn, t, _args_for(t, params), "offline", trace, proposals)
                 summary = ""
+            else:
+                # Coverage check: everything the goal asks for must run at the goal's scope, whatever the model chose.
+                missing = _not_yet_covered(trace, plan, params)
+                if missing:
+                    trace.append({"step": len(trace) + 1, "kind": "note", "decided_by": "coverage check",
+                                  "message": f"The goal matched intents: {', '.join(intents)}. The model did not run "
+                                             f"{', '.join(missing)} at the scope the goal asks for; running them now (deterministic)."})
+                    for t in missing:
+                        _exec(conn, t, _args_for(t, params), "coverage check", trace, proposals)
+                    detail = f"{status['label']}; coverage check ran {len(missing)} tool(s)"
         else:
             trace.append({"step": 1, "kind": "plan", "decided_by": "offline",
                           "message": f"Offline mode: matched these intents: {', '.join(intents)}. Plan: {' -> '.join(plan)}."

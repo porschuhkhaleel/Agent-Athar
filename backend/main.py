@@ -509,7 +509,28 @@ def decide_approval(approval_id: int, body: ApprovalDecisionInput) -> dict[str, 
     with db_session(DB_PATH) as c3:
         c3.execute("UPDATE approval_queue SET result_json = ? WHERE id = ?", (json.dumps(result), approval_id))
         _audit(c3, "APPROVAL_DISPATCHED", {"approval_id": approval_id, **sent})
-    return {"approval_id": approval_id, "status": "APPROVED", "external_action_taken": True, **result}
+    return {"approval_id": approval_id, "status": "APPROVED", "external_action_taken": True, **result,
+            "document": _doc_summary(result["documents"][0]) if result["documents"] else None,
+            "discord": _channel_summary(sent.get("discord"))}
+
+
+def _doc_summary(d: dict[str, Any]) -> dict[str, Any]:
+    return {"id": d["doc_id"], "type": d["doc_type"], "path": d["path"], "download_url": d["url"]}
+
+
+def _channel_summary(c: dict[str, Any] | None) -> dict[str, Any]:
+    c = c or {}
+    return {"status": c.get("status"), "label": c.get("label"), "http_status": c.get("http_status"), "reason": c.get("reason")}
+
+
+@app.get("/api/approvals/{approval_id}/pdf")
+def approval_pdf(approval_id: int, index: int = 0) -> FileResponse:
+    """In-app channel: the PDF generated when this proposal was approved (index > 0 for the 2nd document, if any)."""
+    with db_session(DB_PATH) as conn:
+        rows = conn.execute("SELECT doc_id, file_path FROM documents WHERE approval_id = ? ORDER BY id", (approval_id,)).fetchall()
+    if not rows or not (0 <= index < len(rows)) or not Path(rows[index]["file_path"]).is_file():
+        raise HTTPException(status_code=404, detail=f"No PDF for proposal #{approval_id}")
+    return FileResponse(rows[index]["file_path"], media_type="application/pdf", filename=f"{rows[index]['doc_id']}.pdf")
 
 
 @app.get("/api/documents")
