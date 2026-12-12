@@ -1,4 +1,7 @@
-"""Build the 2-page Technical Description PDF (same visual template as the approval documents).
+"""Build the 2-page Technical Description PDF for the RoboCraft Phase 2 judges.
+
+Same look as the approval documents (backend/pdfs.py): Helvetica, teal accent, shape-drawn logo.
+Printable in black and white: every colour cue is also carried by text or line weight.
 
 Usage: python scripts/build_tech_description.py   ->  docs/Technical_Description.pdf
 """
@@ -9,178 +12,344 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fpdf.fonts import FontFace  # noqa: E402
-from backend.pdfs import INK, LINE, MUTED, SOFT_RED, SOFT_TEAL, TEAL, RED, ZEBRA, _AtharPDF, _txt  # noqa: E402
+from backend.pdfs import AMMAN_TZ, GREEN, INK, LINE, MUTED, RED, SOFT_TEAL, TEAL, ZEBRA, _AtharPDF, _txt  # noqa: E402
 
 OUT = Path(__file__).resolve().parent.parent / "docs" / "Technical_Description.pdf"
+DOC_ID = "TD-2026-01"
+TEAM_ID = "RC2-QRA53RDN"
+ISSUED = datetime.now(timezone.utc).astimezone(AMMAN_TZ).strftime("%Y-%m-%d")
+AMBER = (161, 72, 8)
+ARROW = (71, 85, 105)
+
+BODY = 9.2      # body text size (pt)
+SMALL = 8.6     # table text size (pt)
+LH = 4.45       # body line height (mm)
+X0, W = 15, 180  # left margin, text width (mm)
 
 
 class _Spec:
-    doc_id = "TD-2026-01"
+    doc_id = DOC_ID
     title = "Technical Description"
-    accent = TEAL
-    approved_at = datetime.now(timezone.utc).isoformat()
 
 
 class TechPDF(_AtharPDF):
+    def header(self) -> None:
+        if self.page_no() == 1:
+            # Header band: light teal panel (prints near-white) with a solid teal bar underneath.
+            self.set_fill_color(*SOFT_TEAL)
+            self.rect(X0, 10, W, 27, style="F")
+            self.set_fill_color(*TEAL)
+            self.rect(X0, 37, W, 1.6, style="F")
+            self._logo(19, 14.5, 14)
+            self.set_xy(37, 14.2)
+            self.set_text_color(*INK)
+            self.set_font("Helvetica", "B", 17)
+            self.cell(80, 8, "Agent Athar")
+            self.set_xy(37, 22.5)
+            self.set_font("Helvetica", "", 9)
+            self.set_text_color(*MUTED)
+            self.cell(80, 4.5, "Autonomous pharmacy supply agent - Jordan")
+            self.set_xy(37, 27.2)
+            self.cell(80, 4.5, "RoboCraft 2.0.0 - Phase 2 - Pharmacy & Medicine")
+
+            self.set_xy(105, 13.5)
+            self.set_font("Helvetica", "B", 14)
+            self.set_text_color(*TEAL)
+            self.cell(86, 7, "TECHNICAL DESCRIPTION", align="R")
+            self.set_text_color(*INK)
+            for i, (label, value) in enumerate((("Document", f"No. {DOC_ID}"), ("Team ID", TEAM_ID), ("Issued", ISSUED))):
+                self.set_xy(105, 21.2 + i * 4.6)
+                self.set_font("Helvetica", "", 8.8)
+                self.set_text_color(*MUTED)
+                self.cell(58, 4.6, label, align="R")
+                self.set_font("Helvetica", "B", 9)
+                self.set_text_color(*INK)
+                self.cell(28, 4.6, _txt(value), align="R")
+            self.set_y(43)
+        else:
+            # Slim running header on page 2.
+            self.set_xy(X0, 11)
+            self.set_font("Helvetica", "B", 10)
+            self.set_text_color(*TEAL)
+            self.cell(90, 5, "Agent Athar - Technical Description")
+            self.set_font("Helvetica", "", 8.8)
+            self.set_text_color(*MUTED)
+            self.cell(90, 5, _txt(f"No. {DOC_ID}   Team ID {TEAM_ID}"), align="R")
+            self.set_fill_color(*TEAL)
+            self.rect(X0, 17, W, 0.9, style="F")
+            self.set_y(22)
+        self.set_text_color(*INK)
+
     def footer(self) -> None:
-        self.set_y(-16)
+        self.set_y(-15)
         self.set_draw_color(*LINE)
-        self.line(15, self.get_y(), 195, self.get_y())
-        self.ln(1.5)
-        self.set_font("Helvetica", "", 7.5)
+        self.set_line_width(0.2)
+        self.line(X0, self.get_y(), X0 + W, self.get_y())
+        self.ln(1.6)
+        self.set_font("Helvetica", "", 8)
         self.set_text_color(*MUTED)
-        self.cell(140, 4, "Agent Athar - RoboCraft 2.0.0 Phase 2 (Pharmacy & Medicine) - synthetic data only - no medical advice")
-        self.cell(40, 4, f"Page {self.page_no()} of {{nb}}", align="R")
+        self.cell(150, 4, _txt(f"Agent Athar - Team ID {TEAM_ID} - synthetic data only - no medical advice"))
+        self.cell(30, 4, f"Page {self.page_no()} of {{nb}}", align="R")
 
 
 pdf = TechPDF(_Spec())
-pdf.set_auto_page_break(auto=True, margin=20)
+pdf.set_auto_page_break(auto=True, margin=20)  # anything past the footer spills to a 3rd page (checked below)
 pdf.add_page()
 
 
-def h(text: str) -> None:
-    pdf.ln(1.5)
-    pdf.set_font("Helvetica", "B", 10.5)
-    pdf.set_text_color(*TEAL)
-    pdf.cell(0, 5.5, _txt(text), new_x="LMARGIN", new_y="NEXT")
-    pdf.set_draw_color(*LINE)
-    pdf.line(15, pdf.get_y(), 195, pdf.get_y())
-    pdf.ln(1.2)
+# ---------- text helpers ----------
+def heading(num: int, text: str) -> None:
+    pdf.ln(2.2)
+    y = pdf.get_y()
+    pdf.set_fill_color(*TEAL)
+    pdf.rect(X0, y, 6.2, 6.2, style="F", round_corners=True, corner_radius=1)
+    pdf.set_xy(X0, y + 0.2)
+    pdf.set_font("Helvetica", "B", 10)
+    pdf.set_text_color(255, 255, 255)
+    pdf.cell(6.2, 5.8, str(num), align="C")
+    pdf.set_xy(X0 + 8.5, y)
+    pdf.set_font("Helvetica", "B", 11.5)
     pdf.set_text_color(*INK)
-
-
-def p(text: str, size: float = 8.6) -> None:
-    pdf.set_font("Helvetica", "", size)
-    pdf.multi_cell(0, 4.05, _txt(text), new_x="LMARGIN", new_y="NEXT", markdown=True)
-    pdf.ln(0.6)
-
-
-def bullets(items: list[str], size: float = 8.4) -> None:
-    pdf.set_font("Helvetica", "", size)
-    for it in items:
-        pdf.set_x(17)
-        pdf.cell(3.5, 4, "-")
-        pdf.multi_cell(174, 4, _txt(it), new_x="LMARGIN", new_y="NEXT", markdown=True)
-    pdf.ln(0.6)
-
-
-def table(head: list[str], rows: list[list[str]], widths: tuple[int, ...]) -> None:
-    pdf.set_font("Helvetica", "", 8)
+    pdf.cell(0, 6.2, _txt(text))
     pdf.set_draw_color(*LINE)
-    with pdf.table(col_widths=widths, line_height=3.9, padding=(0.9, 1.4), headings_style=FontFace(emphasis="BOLD", color=INK, fill_color=SOFT_TEAL),
+    pdf.set_line_width(0.25)
+    pdf.line(X0, y + 7.8, X0 + W, y + 7.8)
+    pdf.set_y(y + 9.6)
+
+
+def para(text: str, size: float = BODY) -> None:
+    pdf.set_font("Helvetica", "", size)
+    pdf.set_text_color(*INK)
+    pdf.multi_cell(W, LH, _txt(text), new_x="LMARGIN", new_y="NEXT", markdown=True, align="L")
+    pdf.ln(1.2)
+
+
+def bullets(items: list[str], size: float = BODY) -> None:
+    pdf.set_font("Helvetica", "", size)
+    pdf.set_text_color(*INK)
+    for it in items:
+        y = pdf.get_y()
+        pdf.set_fill_color(*TEAL)
+        pdf.rect(X0 + 1, y + 1.65, 1.4, 1.4, style="F")
+        pdf.set_xy(X0 + 4.5, y)
+        pdf.multi_cell(W - 4.5, LH, _txt(it), new_x="LMARGIN", new_y="NEXT", markdown=True, align="L")
+        pdf.ln(0.7)
+    pdf.ln(0.6)
+
+
+def table(head: list[str], rows: list[list], widths: tuple, first_bold: bool = True, align=None) -> None:
+    """rows: list of cells; a cell may be (text, FontFace) to style it."""
+    pdf.set_font("Helvetica", "", SMALL)
+    pdf.set_draw_color(*LINE)
+    pdf.set_line_width(0.2)
+    pdf.set_fill_color(*ZEBRA)
+    with pdf.table(col_widths=widths, line_height=4.1, padding=(1.05, 1.6), width=W,
+                   headings_style=FontFace(emphasis="BOLD", color=INK, fill_color=SOFT_TEAL),
                    first_row_as_headings=True, borders_layout="HORIZONTAL_LINES", cell_fill_color=ZEBRA,
-                   cell_fill_mode="ROWS", text_align="LEFT") as t:
+                   cell_fill_mode="ROWS", text_align=align or "LEFT", v_align="TOP") as t:
         r = t.row()
         for c in head:
             r.cell(_txt(c))
         for row in rows:
             r = t.row()
-            for c in row:
-                r.cell(_txt(c))
-    pdf.ln(1.5)
+            for i, c in enumerate(row):
+                if isinstance(c, tuple):
+                    r.cell(_txt(c[0]), style=c[1])
+                elif i == 0 and first_bold:
+                    r.cell(_txt(c), style=FontFace(emphasis="BOLD", color=INK))
+                else:
+                    r.cell(_txt(c))
+    pdf.ln(2)
 
 
-def box(title: str, lines: list[str], color, soft) -> None:
-    pdf.set_fill_color(*soft)
-    pdf.set_draw_color(*color)
-    y0 = pdf.get_y()
-    pdf.set_font("Helvetica", "", 8.3)
-    text = "\n".join(f"- {_txt(x)}" for x in lines)
-    # measure, then draw the box behind the text
-    n = len(pdf.multi_cell(172, 3.95, text, dry_run=True, output="LINES", markdown=True))
-    height = 7 + n * 3.95 + 2
-    if y0 + height > 277:
-        pdf.add_page()
-        y0 = pdf.get_y()
-    pdf.rect(15, y0, 180, height, style="DF", round_corners=True, corner_radius=1.5)
-    pdf.set_xy(19, y0 + 1.8)
-    pdf.set_font("Helvetica", "B", 9)
-    pdf.set_text_color(*color)
-    pdf.cell(0, 4.5, _txt(title), new_x="LMARGIN", new_y="NEXT")
+# ---------- architecture diagram (shapes only) ----------
+def node(x: float, y: float, w: float, h: float, title: str, sub: str = "", gate: bool = False) -> None:
+    pdf.set_draw_color(*TEAL)
+    pdf.set_line_width(0.75 if gate else 0.35)
+    pdf.set_fill_color(*(SOFT_TEAL if gate else (255, 255, 255)))
+    pdf.rect(x, y, w, h, style="DF", round_corners=True, corner_radius=1.6)
+    pdf.set_font("Helvetica", "B", 8.8)
+    t_lines = pdf.multi_cell(w - 3, 3.9, _txt(title), align="C", dry_run=True, output="LINES")
+    pdf.set_font("Helvetica", "", 8.2)
+    s_lines = pdf.multi_cell(w - 3, 3.6, _txt(sub), align="C", dry_run=True, output="LINES") if sub else []
+    block = len(t_lines) * 3.9 + len(s_lines) * 3.6 + (0.6 if sub else 0)
+    pdf.set_xy(x + 1.5, y + (h - block) / 2)
+    pdf.set_font("Helvetica", "B", 8.8)
     pdf.set_text_color(*INK)
-    pdf.set_font("Helvetica", "", 8.3)
-    pdf.set_x(19)
-    pdf.multi_cell(172, 3.95, text, new_x="LMARGIN", new_y="NEXT", markdown=True)
-    pdf.set_y(y0 + height + 2)
+    pdf.multi_cell(w - 3, 3.9, _txt(title), align="C", new_x="LEFT", new_y="NEXT")
+    if sub:
+        pdf.set_x(x + 1.5)
+        pdf.ln(0.6)
+        pdf.set_x(x + 1.5)
+        pdf.set_font("Helvetica", "", 8.2)
+        pdf.set_text_color(*MUTED)
+        pdf.multi_cell(w - 3, 3.6, _txt(sub), align="C", new_x="LEFT", new_y="NEXT")
+    pdf.set_text_color(*INK)
 
 
-h("1. Problem and solution")
-p("Jordanian pharmacies lose money to stockouts, expired stock and broken cold chains, and their inventory data arrives as "
-  "inconsistent exports. **Agent Athar** is an autonomous supply agent: given a goal in English or Arabic "
-  "(e.g. \"Prevent stockouts at BR-1\"), it decides which tools the goal needs, runs them on the current database and "
-  "turns the results into concrete proposals. **Every irreversible action waits at a pharmacist approval gate "
-  "(Approve / Edit / Reject).** Only after approval does the system write a PDF document, change stock and send optional "
-  "notifications. The only unapproved action is a non-destructive cooling-failure alarm. Scope is supply only: inventory, "
-  "expiry, storage and ordering. Medical questions (dosing, treatments, alternatives, patients) are refused.")
+def arrow(x1: float, y1: float, x2: float, y2: float, both: bool = False) -> None:
+    import math
+    pdf.set_draw_color(*ARROW)
+    pdf.set_fill_color(*ARROW)
+    pdf.set_line_width(0.35)
+    ang = math.atan2(y2 - y1, x2 - x1)
+    head, half = 2.0, 1.05
 
-h("2. Architecture")
-table(["Layer", "What it does"], [
-    ["Dashboard (React, Vite, Tailwind)", "Goal box, approval cards, agent trace, cold-chain monitor, data audit upload, activity log. Shows LLM vs offline mode and Simulator vs Arduino honestly."],
-    ["API (FastAPI, Pydantic)", "Validated endpoints, localhost-only CORS, JSON errors (no 500 pages), health with mode/sensor/DB/PDF status, demo reset."],
-    ["Agent (planner.py)", "Safety screen -> LLM tool-calling loop (max 8 steps) or offline intent planner; per-step fallback; every step logged with who decided it."],
-    ["Background monitor (worker.py)", "Runs without the dashboard: reads the Arduino every 5 s, checks the cold chain every 30 s (new breach or due escalation -> agent run), and runs the full goal when a new export lands in data/inbox."],
-    ["Tools (tools.py)", "audit_inventory_files, forecast_demand, build_purchase_orders, triage_expiry, check_cold_chain. Real SQL and file reads; proposals deduplicated."],
-    ["Execution (actions.py, pdfs.py)", "On approval: PO / transfer sheet / return notice / quarantine ticket PDFs (fpdf2), stock movements, quarantine status. The one PDF goes out in-app (always) and to Discord as an attachment (if configured)."],
-    ["Storage (SQLite, WAL)", "Products, suppliers, sales history, inventory, flagged rows, approval queue, documents, alarms, audit log. This is the agent's memory."],
-    ["Sensor node (Arduino)", "DHT11 + buzzer sketch, JSON over serial at 9600 baud; BUZZ_ON / BUZZ_OFF commands. Simulator is the default."],
-], (45, 135))
+    def tip(xt, yt, a):
+        bx, by = xt - head * math.cos(a), yt - head * math.sin(a)
+        return [(xt, yt), (bx + half * math.sin(a), by - half * math.cos(a)), (bx - half * math.sin(a), by + half * math.cos(a))]
 
-h("3. How the agent works")
+    sx, sy = (x1 + head * math.cos(ang), y1 + head * math.sin(ang)) if both else (x1, y1)
+    pdf.line(sx, sy, x2 - head * math.cos(ang), y2 - head * math.sin(ang))
+    pdf.polygon(tip(x2, y2, ang), style="F")
+    if both:
+        pdf.polygon(tip(x1, y1, ang + math.pi), style="F")
+
+
+def diagram(top: float) -> float:
+    h_in, gap_in = 11.5, 3.0
+    tall = 3 * h_in + 2 * gap_in  # 40.5 mm
+    # Column A: inputs
+    ax, aw = X0, 33
+    inputs = [("Dashboard (React)", "goal, approvals"), ("Inventory files", "CSV / JSON exports"),
+              ("Sensor node", "Arduino or simulator")]
+    for i, (t, s) in enumerate(inputs):
+        node(ax, top + i * (h_in + gap_in), aw, h_in, t, s)
+    # Column B: API + background monitor
+    bx, bw = 55, 31
+    node(bx, top, bw, tall, "FastAPI", "REST API\n\nBackground monitor: sensor 5 s, cold chain 30 s, inbox 60 s")
+    # Column C: agent planner over tools + SQLite
+    cx, cw, ch = 93, 36, 17.5
+    node(cx, top, cw, ch, "Agent planner", "LLM (Groq) or offline planner")
+    node(cx, top + tall - ch, cw, ch, "5 tools + SQLite", "audit, forecast, order, expiry, cold chain")
+    # Column D: approval gate
+    dx, dw = 136, 26
+    node(dx, top + 6, dw, tall - 12, "Pharmacist approval gate", "Approve\nEdit\nReject", gate=True)
+    # Column E: execution and delivery
+    ex, ew, eh = 169, 26, 17.5
+    node(ex, top, ew, eh, "Execution", "PDF, stock updates")
+    node(ex, top + tall - eh, ew, eh, "Delivery", "in-app, Discord, e-mail")
+    # Arrows
+    for i in range(3):
+        yc = top + i * (h_in + gap_in) + h_in / 2
+        arrow(ax + aw, yc, bx, yc)
+    arrow(bx + bw, top + ch / 2, cx, top + ch / 2)
+    arrow(cx + cw / 2, top + ch, cx + cw / 2, top + tall - ch, both=True)
+    arrow(cx + cw, top + tall / 2, dx, top + tall / 2)
+    arrow(dx + dw, top + ch / 2, ex, top + ch / 2)
+    arrow(ex + ew / 2, top + eh, ex + ew / 2, top + tall - eh)
+    return top + tall
+
+
+# ================= PAGE 1 =================
+para("**Agent Athar** is an autonomous supply agent for a small Jordanian pharmacy chain (a warehouse and two branches). "
+     "From a goal in English or Arabic, it audits messy inventory files, forecasts demand, triages expiring stock and watches "
+     "the cold chain, then proposes actions that a pharmacist approves, edits or rejects. It gives no medical advice.")
+
+heading(1, "System architecture")
+end = diagram(pdf.get_y() + 1)
+pdf.set_y(end + 4)
 bullets([
-    "**Goal -> plan.** A safety screen refuses medical and off-topic goals with no tool calls. In **LLM mode** (Groq, Gemini or OpenRouter key present) the model "
-    "receives tool schemas and chooses the next tool; unknown tools and invalid arguments are rejected and logged. In **offline mode** (no key, bad key, timeout, "
-    "rate limit) keyword intents in English and Arabic map the goal to tools, e.g. \"check expiry only\" never creates purchase orders. If the LLM fails mid-run, "
-    "the remaining tools run offline and the trace says so. Calls time out after 15 s with one retry. A scope guard and a coverage check keep the model's run at the goal's scope.",
-    "**File audit.** CSV/JSON exports with different headers, delimiters and date formats are normalised. Blank or negative quantities, unknown units, "
-    "missing/impossible/ambiguous dates (03/04/2027 is never guessed), unknown or changed SKU codes, name mismatches, duplicates, unknown branches and "
-    "expired stock are flagged to a human queue; only clean rows are imported.",
-    "**Forecast and bundling.** Monthly burn rate (3-month average, so autumn/winter rises count), 3- vs 6-month trend, days of stock = (on hand + on order) / daily rate. Lines "
-    "below lead time + 14 days are reordered to cover lead time + 30 days, bundled per supplier and topped up with the smallest pull-forward needed "
-    "to reach the supplier minimum (50-75 JOD). A planted seasonal spike (nasal spray, winter) is caught at 14 days of cover where a 6-month average would show 17 and wait. Approval of an order below the minimum is refused unless the pharmacist explicitly overrides it (logged, printed on the PDF).",
-    "**Expiry triage.** For each batch expiring within the 6-month horizon, FEFO estimates what will sell in time; the rest is either transferred to the branch "
-    "that can sell it (value minus 2 JOD handling) or returned to the supplier if its return window allows (6 months / 3 months / none, at its credit %). "
-    "The option preserving more JOD wins; batches with no option are held for a human.",
-    "**Cold chain.** A breach needs at least 3 consecutive out-of-range readings over at least 10 minutes (fridge 2-8 C, room <= 25 C); shorter door-open "
-    "blips are ignored. Store open: local buzzer. Store closed, or unacknowledged after 5 minutes: remote alert with the temperature curve, "
-    "affected batches and JOD at risk, raised by the background monitor within one 30-second check. A quarantine proposal waits for approval.",
+    "**Trigger.** A goal typed in the dashboard, or the background monitor on its own: a new inbox file or a cold-chain breach.",
+    "**Plan and act.** The planner (LLM or offline) calls the 5 tools, which read and write SQLite, the agent's memory.",
+    "**Stop for a human.** Each result becomes a proposal in the approval queue; nothing leaves the system before a pharmacist "
+    "decides. Only the cooling-failure alarm (buzzer or remote alert) runs without approval: it changes no data.",
+    "**Execute.** On approval: one PDF and the stock updates, then delivery in-app and, if configured, to Discord and e-mail.",
 ])
 
-h("4. Evidence (all reproducible from the README)")
-table(["Check", "Result"], [
-    ["pytest (82 tests)", "82 pass (on a clean install 2 skip: live Groq test without a key, PDF-text check without pymupdf): supplier-minimum block and logged override, messy JSON shapes (nested, NDJSON, keyed, Arabic) and 3 new sample files, offline goal-text mapping (English + Arabic), PDF delivery in-app + Discord (sent once; none on reject/re-approve; in-app works when Discord fails), live Groq key vs offline parity, parser on planted and unseen files, bundles >= minimum, seasonal spike, approval gate, blip vs breach, background escalation and inbox runs, offline vs fake-key fallback with identical proposals, scripted LLM loop, refusals, idempotency."],
-    ["scripts/selfcheck.py", "PASS: seed -> agent -> reject -> approve -> PDF on disk -> DB updated (13 checks)."],
-    ["scripts/compliance_check.py", "PASS: every tool produces real DB rows or files; nothing external before Approve; Reject changes nothing; unseen pipe-delimited file flagged row by row."],
-    ["Clean checkout", "Fresh clone + new virtualenv: seed, self-check, tests and frontend build all succeed following the README only."],
-    ["Planted demo data", "Composite goal: 3 purchase orders (each >= supplier minimum), 3 expiry-triage proposals, 38 flagged rows from 5 messy files (2 planted 12-row files plus Arabic CSV, TSV and nested JSON); 90-row clean inventory imported with 0 flags."],
-], (45, 135))
+heading(2, "External tools and their roles")
+ok = FontFace(color=INK)
+table(["Tool", "Role in Agent Athar", "Status"], [
+    ["Groq API (openai/gpt-oss-120b)", "Chooses the next agent tool and writes the run summary", "Used, tested live"],
+    ["Gemini, OpenRouter APIs", "Alternative LLM providers on the same code path", "Supported, not tested live"],
+    ["Discord webhook", "Receives each approved PDF as an attachment", "Used, tested live"],
+    ["SMTP e-mail", "Optional second delivery channel for approved PDFs", "Built, not tested live"],
+    ["Arduino, DHT11, buzzer (pyserial)", "Fridge and room temperature; local buzzer alarm", "Built, board not tested"],
+    ["FastAPI, Pydantic, httpx", "Validated REST API, background monitor, outbound calls", "Used"],
+    ["SQLite (WAL)", "Inventory, proposals, alarms, audit log", "Used"],
+    ["fpdf2", "Order, transfer, return and quarantine PDFs", "Used"],
+    ["React, Vite, Tailwind", "Dashboard: goal box, approval cards, agent trace, sensors", "Used"],
+], (52, 88, 40))
 
-h("5. Data source statement")
-p("All data is **synthetic**, generated by scripts/generate_data.py with seed 42: 30 SKUs with generic product names, 3 fictional distributors, "
-  "a warehouse (WH-MAIN) and 2 branches (BR-1 ~65% of sales, BR-2 ~35%), 720 sales rows over 6 months, and inventory exports with deliberately planted errors. No real pharmacy, supplier, customer or patient data "
-  "is used. No personal data is stored; approvals record \"Pharmacist on duty\". Sensor readings are simulated and labelled \"Simulator\" unless an "
-  "Arduino is connected in serial mode.")
+heading(3, "Language model and why we chose it")
+para("**Engine:** Groq API with **openai/gpt-oss-120b**. Gemini (gemini-2.5-flash) and OpenRouter are supported "
+     "alternatives on the same OpenAI-compatible code path.")
+bullets([
+    "**Tool calling.** The model gets the 5 tool schemas and picks the next call; unknown tools and bad arguments are rejected and logged.",
+    "**Free tier.** About 8,000 tokens per minute at no cost, enough for a pilot; tested end-to-end with a real key.",
+    "**Speed.** Each call must answer within 15 s (one retry); reasoning effort is set to low to keep calls short.",
+    "**No single-provider dependence.** No key, a bad key, a timeout, a rate limit or no internet: an offline planner "
+    "(English and Arabic keywords) runs the same tools. Tests show both modes give the same proposals.",
+])
 
-h("6. Hardware status")
-p("The Arduino sketch (DHT11 on pin 2, buzzer on pin 8) and the serial code path (SENSOR_MODE=serial, \"Read Arduino now\", BUZZ_ON/BUZZ_OFF) are written. "
-  "**Live serial test with a physical board: not done at the time of writing.** The demo runs in simulated mode; the tools that react to the readings "
-  "(breach detection, alarm, quarantine proposal, PDF) are the same real code in both modes.")
+# ================= PAGE 2 =================
+pdf.add_page()
 
-box("Not implemented / limitations (honest list)", [
-    "No goods-receipt step: an approved purchase order counts as \"on order\" for 30 days instead of being received into stock.",
-    "Uploading a file adds batches; there is no full stocktake reconciliation that replaces a branch's stock.",
-    "Rows without a batch number are imported as NO-BATCH-<expiry date> (a visible marker, decided by the team): such units cannot be traced by batch in a recall.",
-    "E-mail dispatch is implemented but was not tested with real SMTP credentials. Discord (PDF attached) was tested end-to-end on Dec 11 with a real webhook.",
-    "LLM mode was run end-to-end with a real Groq key (openai/gpt-oss-120b): the model picks tools and writes the run summary. The model tends to narrow goals to one site, "
-    "so a scope guard and a coverage check keep its proposals identical to offline mode. Free-tier rate limits (8,000 tokens/min) can push a second run in the same minute to offline.",
-    "Proposal reasoning text is generated from templates filled with real numbers in both modes; only the run summary is LLM-written in LLM mode.",
-    "Forecasting uses a 3-month rate and a 3- vs 6-month trend: it follows a seasonal rise once it shows in recent sales, but has no year-over-year seasonal model or promotions. Transfer cost (2 JOD) and supplier credit rates are assumptions.",
-    "Differences from the Phase 1 proposal: sales rows are dated twice a month (720 rows) rather than per transaction; the dashboard is React in JavaScript rather than TypeScript; a branch that is short does not first pull from WH-MAIN (it gets a purchase order).",
-    "No login: a local single-user package bound to 127.0.0.1. A real deployment needs pharmacist authentication on approvals.",
-    "Store open/closed is a manual switch, not opening hours. PDFs are English only (no Arabic shaping).",
-    "Arduino sketch also chirps on any single out-of-range reading as a local failsafe; the blip filter applies in the backend only.",
-    "A legacy patient-chat prototype (outside the proposal) is disabled by default and not part of the demo.",
-], RED, SOFT_RED)
+heading(4, "Human approval point")
+para("Every purchase order, transfer, supplier return and quarantine waits as an **approval card** on the dashboard, showing:")
+bullets([
+    "the action and its JOD value, with key facts (supplier minimum met or not, lead time, expiry horizon);",
+    "a line table (item, site, batch, expiry, stock left, quantity, line total) and the agent's reasoning with real numbers;",
+    "beside it, the agent trace: every step, and whether the LLM or the offline planner decided it.",
+])
+green = FontFace(emphasis="BOLD", color=GREEN)
+table(["Decision", "What happens"], [
+    [("Approve", green), "One PDF is generated, stock is updated, and the PDF is delivered in-app and, if configured, to Discord and e-mail."],
+    [("Edit", green), "The pharmacist changes quantities first; the edited version is approved and executed the same way."],
+    [("Reject", FontFace(emphasis="BOLD", color=RED)), "Nothing external happens. A second decision on any card is refused."],
+], (24, 156))
+para("An order below a supplier's minimum is blocked unless the pharmacist ticks an override (logged and printed on the PDF).")
+
+heading(5, "What was done, partly done and not done")
+done = FontFace(emphasis="BOLD", color=GREEN)
+part = FontFace(emphasis="BOLD", color=AMBER)
+nope = FontFace(emphasis="BOLD", color=RED)
+table(["Status", "Item"], [
+    [("Done", done), "Goal-driven agent with 5 real tools; LLM mode (Groq, tested live) and offline mode give the same proposals; "
+                     "approval gate; 4 PDF types; in-app and Discord delivery (tested live); messy-file audit; background monitor."],
+    [("Partly", part), "LLM role: the model picks tools and writes the run summary; proposal reasoning is template text with real numbers. "
+                       "A scope guard keeps it on the goal. On the free tier, a second run within a minute may fall back to offline."],
+    [("Partly", part), "Arduino: sketch and serial code are written, but not yet tested with a physical board; the demo uses the simulator. "
+                       "The sketch buzzes on any single out-of-range reading; blip filtering runs in the backend."],
+    [("Partly", part), "Forecast: 3-month rate and 3- vs 6-month trend, with no year-over-year seasonality or promotions. "
+                       "The 2\u00a0JOD transfer cost and supplier credit rates are assumptions."],
+    [("Partly", part), "Import adds batches; there is no full stocktake reconciliation. Rows without a batch number import as "
+                       "NO-BATCH-<expiry> and cannot be traced in a recall."],
+    [("Not done", nope), "Goods receipt (approved orders count as on order for 30 days); login (single user on 127.0.0.1); "
+                         "e-mail tested with real SMTP; opening-hours schedule (manual open/closed switch); Arabic PDFs."],
+    [("Not done", nope), "From the Phase 1 plan: per-transaction sales rows (we date them twice a month), a TypeScript dashboard "
+                         "(it is JavaScript), and pulling stock from WH-MAIN before ordering. The old patient-chat prototype is off."],
+], (22, 158))
+
+heading(6, "Estimated monthly operating cost")
+table(["Component", "Pilot (what we built)", "Scaled deployment (estimate)"], [
+    ["LLM API", "$0 (Groq free tier)", "about $5-8"],
+    ["Hosting and database", "$0 (local PC + SQLite)", "about $5-7 (entry-level VPS)"],
+    ["E-mail, webhook, alerts", "$0", "$0-5 (optional SMS fallback)"],
+    ["PDF and frontend stack", "$0 (open source)", "$0"],
+    [("Total per month", FontFace(emphasis="BOLD", color=INK)), ("0 + 0 + 0 + 0 = $0", FontFace(emphasis="BOLD", color=INK)),
+     ("5+5+0+0 = $10 to 8+7+5+0 = $20 (7-14 JOD)", FontFace(emphasis="BOLD", color=INK))],
+], (42, 52, 86))
+para("The scaled figures are estimates carried over from our Phase 1 proposal; only the LLM line was updated to the Groq free "
+     "tier we built on. JOD at the fixed rate 1 USD = 0.709 JOD. One-time hardware: about 10-13 JOD per sensor node (Arduino, "
+     "DHT11, piezo buzzer), not part of the monthly total.", size=SMALL + 0.2)
+
+# Data and evidence note
+y = pdf.get_y() + 1.5
+pdf.set_draw_color(*LINE)
+pdf.set_line_width(0.3)
+pdf.set_font("Helvetica", "", SMALL)
+note = ("**Data and evidence.** All data is synthetic (seed 42): 30 SKUs, a warehouse and 2 branches, 720 sales rows, planted "
+        "messy files; no real pharmacy or patient data. 82 automated tests pass (2 optional ones skip on a clean install), "
+        "and so do selfcheck and the compliance check (see README).")
+n = len(pdf.multi_cell(W - 8, 4.1, _txt(note), dry_run=True, output="LINES", markdown=True))
+pdf.rect(X0, y, W, n * 4.1 + 5, style="D", round_corners=True, corner_radius=1.5)
+pdf.set_xy(X0 + 4, y + 2.5)
+pdf.multi_cell(W - 8, 4.1, _txt(note), new_x="LMARGIN", new_y="NEXT", markdown=True, align="L")
 
 OUT.parent.mkdir(parents=True, exist_ok=True)
+pages = pdf.page_no()
+if pages != 2:
+    sys.exit(f"Technical description is {pages} pages; it must be exactly 2. Not written.")
 pdf.output(str(OUT))
-print(f"{OUT}  pages={pdf.page_no()}")
+print(f"{OUT}  pages={pages}")
