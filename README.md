@@ -1,24 +1,108 @@
 # Agent Athar
 
-An autonomous pharmacy supply agent for Jordanian pharmacies (RoboCraft 2.0.0, Phase 2: Pharmacy & Medicine).
+**An autonomous pharmacy supply agent that keeps a pharmacist in charge of every action.**
 
-You give it a goal in plain English or Arabic, for example "Prevent stockouts at BR-1". The agent then decides which tools the goal needs and runs them:
+Agent Athar audits messy inventory files, forecasts demand, bundles supplier orders, triages near-expiry stock and watches the cold chain for a small Jordanian pharmacy chain (a warehouse and two branches).
+You give it a goal in plain English or Arabic, for example "Prevent stockouts at BR-1"; it decides which tools the goal needs, runs them on the current stock database and turns the results into proposals.
+**Every irreversible action stops at a pharmacist approval gate (Approve / Edit / Reject)**: only after approval does it generate a PDF, update stock and send the optional Discord/email notification.
 
-- it audits messy inventory exports;
-- it forecasts demand from six months of sales;
-- it bundles supplier orders up to each supplier's minimum order value;
-- it decides, for near-expiry batches, whether a branch transfer or a supplier return preserves more JOD;
-- it watches fridge and room temperature.
+Built for RoboCraft 2.0.0, Phase 2 (Pharmacy & Medicine). All data is synthetic, and the agent gives no medical advice. See [DATA_SOURCE_STATEMENT.md](DATA_SOURCE_STATEMENT.md).
 
-**Every irreversible action stops at a pharmacist approval gate (Approve / Edit / Reject).** Only after approval does the backend:
+## For the judges
 
-- generate a real PDF document (purchase order, transfer sheet, return notice or quarantine ticket);
-- update stock;
-- send the optional Discord/email notification.
+> | Deliverable | Where |
+> |---|---|
+> | How to run it | This README: [Quick start](#quick-start), then [2. Run it](#2-run-it-one-command) |
+> | Ready-to-run test case | [3. Ready-to-run test case (expected results)](#3-ready-to-run-test-case-expected-results) |
+> | Technical description (2 pages) | [docs/Technical_Description.pdf](docs/Technical_Description.pdf) |
+> | Data source statement | [DATA_SOURCE_STATEMENT.md](DATA_SOURCE_STATEMENT.md) |
+> | Demo video | **Demo video: [link to be added]** |
+> | Source code | [github.com/porschuhkhaleel/Agent-Athar](https://github.com/porschuhkhaleel/Agent-Athar) |
 
-The one action that runs without approval is the non-destructive cooling-failure alarm.
+## Quick start
 
-All data is synthetic, and the agent gives no medical advice. See [DATA_SOURCE_STATEMENT.md](DATA_SOURCE_STATEMENT.md).
+No API key, webhook or hardware is needed. Without an LLM key the agent runs in **offline mode**, with the same tools and the same documents. Adding a Groq key or a Discord webhook to `.env` is optional.
+
+Windows:
+```
+run.bat
+```
+Mac / Linux:
+```
+chmod +x run.sh
+./run.sh
+```
+Then **open http://localhost:5173**. You need Python 3.11+ and Node.js 18+ (see [1. Requirements](#1-requirements)).
+
+## Screenshots
+
+![Dashboard after running the default goal in offline mode](docs/img/dashboard.png)
+*The dashboard after running the default goal in offline mode: the run summary (4 tools, 6 new proposals), the approval queue, the cold-chain monitor (simulated sensors) and the agent trace.*
+
+| A purchase order waiting for approval | The PDF generated when it was approved |
+|---|---|
+| ![Purchase-order approval card](docs/img/approval-card.png) | ![Generated purchase order PDF, page 1](docs/img/purchase-order.png) |
+| Supplier minimum check, order lines with days of stock left, the agent's reasoning, and **Approve / Edit / Reject**. | `PO-2026-0001`, written only after the pharmacist clicked **Approve**. |
+
+## How it works
+
+```mermaid
+flowchart TD
+    G["Goal: typed in the dashboard (English or Arabic),<br/>or started by the background monitor"] --> S{"Safety screen"}
+    S -->|"medical or off-topic"| X["Refused: no tools run"]
+    S -->|"supply goal"| M{"Agent planner"}
+    M -->|"LLM key set"| L["LLM mode<br/>(Groq tool calling)"]
+    M -->|"no key, error or timeout"| O["Offline mode<br/>(English + Arabic keyword rules)"]
+    L --> T
+    O --> T
+    subgraph T["Tools"]
+        T1["audit_inventory_files"]
+        T2["forecast_demand"]
+        T3["build_purchase_orders"]
+        T4["triage_expiry"]
+        T5["check_cold_chain"]
+    end
+    T1 --> F["Flagged rows for a human"]
+    T2 --> R["Days-of-stock report"]
+    T3 --> Q["Approval queue"]
+    T4 --> Q
+    T5 --> Q
+    T5 -.->|"breach"| AL["Alarm: buzzer or remote alert<br/>(changes no data)"]
+    Q --> P{"Pharmacist approval gate"}
+    P -->|"Approve or Edit"| A["Real actions: PDF, stock update,<br/>Discord / email if configured"]
+    P -->|"Reject"| N["Nothing external happens"]
+```
+
+The cooling-failure alarm is the one action that runs without approval: it is non-destructive. LLM mode and offline mode run the same tools and produce the same proposals (see [5. LLM mode vs Offline mode](#5-llm-mode-vs-offline-mode)).
+
+## What the agent can do
+
+| Capability | Tool | Result | Needs approval |
+|---|---|---|---|
+| Audit messy inventory exports (CSV, TSV, JSON; English and Arabic) | `audit_inventory_files` | Clean rows imported; each bad row flagged with a reason for a human | No: nothing leaves the system |
+| Forecast demand from six months of sales | `forecast_demand` | Days-of-stock report in the agent trace | No: read-only |
+| Bundle supplier orders up to each supplier's minimum order value | `build_purchase_orders` | Purchase-order proposal, then a purchase order PDF | Yes |
+| Decide, for near-expiry batches, whether a branch transfer or a supplier return preserves more JOD | `triage_expiry` | Expiry-triage proposal, then a transfer sheet and/or return notice PDF | Yes |
+| Watch fridge and room temperature | `check_cold_chain` | Alarm at once; quarantine proposal, then a quarantine ticket PDF | Alarm: no. Quarantine: yes |
+
+## Built with
+
+Python/FastAPI, SQLite, React/Vite/Tailwind, fpdf2, Groq (optional), Arduino DHT11. Built with AI coding assistance (Claude Code, Gemini); the team designed, reviewed and tested the system.
+
+## Contents
+
+- [For the judges](#for-the-judges) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [How it works](#how-it-works) · [What the agent can do](#what-the-agent-can-do) · [Built with](#built-with)
+- [1. Requirements](#1-requirements)
+- [2. Run it (one command)](#2-run-it-one-command)
+- [3. Ready-to-run test case (expected results)](#3-ready-to-run-test-case-expected-results)
+- [4. Unseen files (screening)](#4-unseen-files-screening)
+- [5. LLM mode vs Offline mode](#5-llm-mode-vs-offline-mode): [PDF delivery](#pdf-delivery-in-app-and-discord), [Supplier minimum order](#supplier-minimum-order)
+- [6. Sensors: simulated vs Arduino](#6-sensors-simulated-vs-arduino)
+- [6b. Background monitor](#6b-background-monitor-works-without-the-dashboard)
+- [7. Configuration](#7-configuration-env-all-optional)
+- [8. Security model](#8-security-model)
+- [9. Outputs](#9-outputs)
+- [10. Project layout](#10-project-layout)
 
 ---
 
