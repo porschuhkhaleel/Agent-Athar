@@ -323,7 +323,7 @@ This is a local, single-user package. The backend listens on `127.0.0.1` only, a
 | Uploads | `data/uploads/` | |
 | Audit log | Dashboard **Export CSV** button, or `GET /api/audit-log.csv` | |
 
-The 2-page technical description is `docs/Technical_Description.pdf` (rebuild with `python scripts/build_tech_description.py`). Evidence scripts: `python scripts/compliance_check.py`; results are summarised in `SUBMISSION_CHECKLIST.md`.
+The 2-page technical description is `docs/Technical_Description.pdf` (rebuild with `python scripts/build_tech_description.py`). Evidence script: `python scripts/compliance_check.py` (prints PASS/FAIL for each check).
 
 PDF documents are generated in **English only**. Arabic in PDFs would need an Arabic font plus text shaping, which is not included.
 
