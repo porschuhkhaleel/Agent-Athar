@@ -148,19 +148,27 @@ def test_order_below_supplier_minimum_is_blocked(client, discord):
     assert any(e["event_type"] == "APPROVAL_BLOCKED_BELOW_MINIMUM" for e in client.get("/api/audit-log").json())
 
 
-def test_below_minimum_override_is_explicit_logged_and_on_the_pdf(client, discord):
-    import pymupdf
+def _approve_below_minimum_with_override(client):
     po = _petra(client)
     r = client.post(f"/api/approvals/{po['id']}/decision",
                     json={"decision": "EDIT", "edited_payload": _shrunk(po), "override_minimum": True})
     assert r.status_code == 200
-    res = r.json()
+    return r.json()
+
+
+def test_below_minimum_override_is_explicit_and_logged(client, discord):
+    res = _approve_below_minimum_with_override(client)
     assert res["status"] == "APPROVED" and res["below_minimum_override"] is True and len(discord.calls) == 1
+    logged = [e for e in client.get("/api/audit-log").json() if e["event_type"] == "APPROVAL_APPROVED"]
+    assert logged and logged[0]["details"]["below_minimum_override"] is True
+
+
+def test_below_minimum_override_is_printed_on_the_pdf(client, discord):
+    pymupdf = pytest.importorskip("pymupdf")  # optional, used only to read PDF text
+    res = _approve_below_minimum_with_override(client)
     text = " ".join(" ".join(pg.get_text() for pg in pymupdf.open(res["document"]["path"])).split())
     assert "NOT met (short by 55.50 JOD)" in text and "pharmacist override" in text
     assert "Edited by the pharmacist" in text  # the agent's original reasoning is not presented as describing the edit
-    logged = [e for e in client.get("/api/audit-log").json() if e["event_type"] == "APPROVAL_APPROVED"]
-    assert logged and logged[0]["details"]["below_minimum_override"] is True
 
 
 def test_override_flag_changes_nothing_when_the_minimum_is_met(client, discord):

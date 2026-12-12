@@ -70,9 +70,11 @@ npm run dev                         # http://localhost:5173
 ### Check that everything works (headless)
 ```
 python scripts/selfcheck.py         # seed -> agent -> reject -> approve -> PDF on disk -> DB updated; prints PASS/FAIL
-python -m pytest -q tests           # 44 automated tests
+python -m pytest -q tests           # 82 automated tests (2 skip on a clean install, see below)
 ```
-Both use a temporary database and PDF folder, so they never touch your demo data, and they never call Discord, email or an LLM.
+Both use a temporary database and PDF folder, so they never touch your demo data, and they never call Discord or email.
+
+Two tests are optional and skip themselves when their extra is missing: the live Groq parity test runs only when `.env` has a `GROQ_API_KEY` (it is the only test that calls an LLM), and the PDF-text check runs only when `pymupdf` is installed (`pip install pymupdf`). On a clean install: 80 passed, 2 skipped.
 
 ## 3. Ready-to-run test case (expected results)
 

@@ -1,6 +1,6 @@
 # Submission checklist: Agent Athar
 
-Deadline: **Tue Dec 15, 2026, 23:59 Amman time**. Audit run on Dec 10, 2026, on branch `p0-hygiene-pdf-approvals`.
+Deadline: **Tue Dec 15, 2026, 23:59 Amman time**. Audit first run on Dec 10, 2026; evidence re-run on Dec 12, 2026 on branch `p0-hygiene-pdf-approvals` (selfcheck PASS with 13 checks, compliance_check PASS, pytest 82 passed; 80 passed and 2 skipped on a clean install with no Groq key and no pymupdf).
 
 Re-run the evidence any time:
 ```
@@ -13,7 +13,7 @@ python -m pytest -q tests
 
 | # | Check | Result | Evidence |
 |---|---|---|---|
-| 1 | Secrets (working tree + full git history, 7 commits) | **PASS** | No API keys, tokens, webhook URLs or SMTP passwords in `git log -p --all` or the working tree. Only placeholders (`your_groq_api_key_here`, demo `ADMIN_PASSWORD=1234`) were ever committed, and both were removed in P0. `.env`, `*.db` and `outputs/` were never committed and are git-ignored (`git check-ignore` confirmed). No Phase 2 access code appears anywhere. |
+| 1 | Secrets (working tree + full git history, 16 commits, re-scanned Dec 12) | **PASS** | No API keys, tokens, webhook URLs or SMTP passwords in `git log -p --all` or the working tree. Only placeholders (`your_groq_api_key_here`, demo `ADMIN_PASSWORD=1234`) were ever committed, and both were removed in P0. `.env`, `*.db` and `outputs/` were never committed and are git-ignored (`git check-ignore` confirmed). No Phase 2 access code was found (searched by wording; the exact code was not available to search for). |
 | 2 | Personal data (code, data, DB, PDFs) | **PASS, with a note** | See below the table. |
 | 3 | Mocked tools | **PASS** | See below the table. |
 | 4 | Approval gate | **PASS** | See below the table. |
@@ -21,12 +21,12 @@ python -m pytest -q tests
 | 6 | Clean-machine test | **PASS** | See below the table. |
 
 **2. Personal data.**
-- No e-mail addresses or phone numbers in the code, the data files, the generated data, the local DB or the 6 generated PDFs. No patient, dosage or medical text in the PDFs.
+- No e-mail addresses or phone numbers in the code, the data files, the generated data, the local DB or the 7 generated PDFs. No patient, dosage or medical text in the PDFs.
 - Note: the local (uncommitted) `data/athar.db` had 4 rows from the old patient-chat prototype. They hold random IDs plus a fixed slot label naming a fictional pharmacist; no real data.
 - Reset now clears that table. The patient chat is disabled by default.
 
 **3. Mocked tools.** All 5 agent tools are real functions in `backend/tools.py`. Each run changed real DB rows:
-- `audit_inventory_files`: +112 inventory rows, +38 flagged rows (re-run Dec 11 with the 3 extra messy files in data/raw).
+- `audit_inventory_files`: +112 inventory rows, +38 flagged rows (re-run Dec 12 with the 3 extra messy files in data/raw).
 - `build_purchase_orders`: +3 proposals.
 - `triage_expiry`: +3 proposals.
 - `check_cold_chain`: +1 alarm, +1 proposal.
@@ -35,7 +35,7 @@ python -m pytest -q tests
 **4. Approval gate.**
 - With 7 proposals pending: 0 PDFs, 0 documents, 0 stock movements.
 - Reject: nothing changed.
-- Approve: PO, TS, RN and QT PDFs were written, with 10 stock movements and 7 batches quarantined.
+- Approve: 7 PDFs were written (PO, TS, RN and QT types), with 11 stock movements and 7 batches quarantined (re-run Dec 12).
 - Discord/email are only attempted after approval (pytest asserts this).
 
 **5. Unseen input.** The new file had a pipe delimiter, new headers, a week date, an unknown SKU, an unknown branch, an unknown unit, an ambiguous date, a junk row and an extra value.
@@ -43,7 +43,7 @@ python -m pytest -q tests
 - The audit found and fixed 2 problems: (a) a junk `,,,,` row fooled delimiter detection; (b) "Forecast demand" goals did not call the forecast tool offline.
 
 **6. Clean-machine test.**
-- Fresh `git clone` into a new folder with a new virtualenv. Following the README: seed OK, `selfcheck` PASS, 44/44 tests passed at the time (now 51), `npm ci` + `npm run build` OK.
+- Fresh `git clone` into a new folder with a new virtualenv. Following the README: seed OK, `selfcheck` PASS, 44/44 tests passed at the time (now 82: 80 pass and 2 skip on a clean install), `npm ci` + `npm run build` OK.
 - `run.bat`: the version checks and the port check work. It stopped with a clear message because port 5173 was taken by another project on this machine. The full start (two server windows) was **not** run by Claude.
 
 ## Check against the Phase 1 proposal (Dec 11)
