@@ -67,7 +67,7 @@ flowchart TD
     T3 --> Q["Approval queue"]
     T4 --> Q
     T5 --> Q
-    T5 -.->|"breach"| AL["Alarm: buzzer or remote alert<br/>(changes no data)"]
+    T5 -.->|"breach"| AL["Alarm: buzzer or remote alert<br/>(changes no stock, orders or documents:<br/>it only records the alarm)"]
     Q --> P{"Pharmacist approval gate"}
     P -->|"Approve or Edit"| A["Real actions: PDF, stock update,<br/>Discord / email if configured"]
     P -->|"Reject"| N["Nothing external happens"]

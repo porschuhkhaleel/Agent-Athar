@@ -253,7 +253,7 @@ bullets([
     "**Trigger.** A goal typed in the dashboard, or the background monitor on its own: a new inbox file or a cold-chain breach.",
     "**Plan and act.** The planner (LLM or offline) calls the 5 tools, which read and write SQLite, the agent's memory.",
     "**Stop for a human.** Each result becomes a proposal in the approval queue; nothing leaves the system before a pharmacist "
-    "decides. Only the cooling-failure alarm (buzzer or remote alert) runs without approval: it changes no data.",
+    "decides. Only the cooling-failure alarm (buzzer or remote alert) runs without approval: it changes no stock, orders or documents (it only records the alarm).",
     "**Execute.** On approval: one PDF and the stock updates, then delivery in-app and, if configured, to Discord and e-mail.",
 ])
 
