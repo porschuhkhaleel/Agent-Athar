@@ -340,8 +340,8 @@ pdf.set_draw_color(*LINE)
 pdf.set_line_width(0.3)
 pdf.set_font("Helvetica", "", SMALL)
 note = ("**Data and evidence.** All data is synthetic (seed 42): 30 SKUs, a warehouse and 2 branches, 720 sales rows, planted "
-        "messy files; no real pharmacy or patient data. 82 automated tests pass (2 optional ones skip on a clean install), "
-        "and so do selfcheck and the compliance check (see README).")
+        "messy files; no real pharmacy or patient data. 82 tests: 80 pass, 2 optional ones skip on a clean install. "
+        "Selfcheck and the compliance check also pass (see README).")
 n = len(pdf.multi_cell(W - 8, 4.1, _txt(note), dry_run=True, output="LINES", markdown=True))
 pdf.rect(X0, y, W, n * 4.1 + 5, style="D", round_corners=True, corner_radius=1.5)
 pdf.set_xy(X0 + 4, y + 2.5)
