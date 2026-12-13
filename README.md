@@ -16,7 +16,7 @@ Built for RoboCraft 2.0.0, Phase 2 (Pharmacy & Medicine). All data is synthetic,
 > | Ready-to-run test case | [3. Ready-to-run test case (expected results)](#3-ready-to-run-test-case-expected-results) |
 > | Technical description (2 pages) | [docs/Technical_Description.pdf](docs/Technical_Description.pdf) |
 > | Data source statement | [DATA_SOURCE_STATEMENT.md](DATA_SOURCE_STATEMENT.md) |
-> | Demo video | **Demo video: [link to be added]** |
+> | Demo video | **Demo video: https://youtu.be/RREBlRM0pd4** |
 > | Source code | [github.com/porschuhkhaleel/Agent-Athar](https://github.com/porschuhkhaleel/Agent-Athar) |
 
 ## Quick start
